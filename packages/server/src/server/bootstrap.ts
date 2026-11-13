@@ -670,6 +670,7 @@ export async function createPaseoDaemon(
       resolveLaunch: (provider) => providerSnapshotManager.resolveUsageLaunch(provider),
       isProviderActive: (provider, options) =>
         providerSnapshotManager.isProviderActiveForUsage(provider, options),
+      usageLaunches: () => providerSnapshotManager.listUsageLaunches(),
     },
     managedSources: new ManagedPluginSources(config.paseoHome, {
       registries: config.pluginRegistries,

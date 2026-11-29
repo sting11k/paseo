@@ -20,7 +20,12 @@ import {
   createWorkspaceBaseBranchService,
   type WorkspaceBaseBranchService,
 } from "./session/workspace-base-branch/service.js";
-import type { CreationSnapshot } from "@getpaseo/protocol/messages";
+import type {
+  CreationSnapshot,
+  PluginNotificationOpenTarget,
+  PluginNotificationResult,
+} from "@getpaseo/protocol/messages";
+import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import { CreationService } from "./creation/index.js";
 import { MessageReceipts } from "./message-receipts/index.js";
 import { WebSocket, WebSocketServer } from "ws";
@@ -1765,6 +1770,16 @@ export class VoiceAssistantWebSocketServer {
           permissions,
         }),
       pushNotifications: this.pushNotifications,
+      deliverPluginNotification: (request) => {
+        const open = pluginNotificationTarget(request);
+        return this.deliverPluginNotification({
+          pluginId: request.pluginId ?? "host",
+          notificationId: randomUUID(),
+          title: request.title,
+          body: request.body ?? "",
+          ...(open ? { open } : {}),
+        });
+      },
       paseoHome: this.paseoHome,
       worktreesRoot: this.worktreesRoot,
       agentManager: this.agentManager,
@@ -3319,14 +3334,17 @@ export class VoiceAssistantWebSocketServer {
     }
   }
 
-  public sendPluginNotification(params: {
-    pluginId: string;
-    notificationId: string;
-    title: string;
-    body: string;
-    open?: import("@getpaseo/protocol/messages").PluginNotificationOpenTarget;
-    data?: Record<string, import("@getpaseo/protocol/agent-types").JsonValue>;
-  }): void {
+  public sendPluginNotification(params: PluginNotificationDelivery): void {
+    void this.deliverPluginNotification(params);
+  }
+
+  /**
+   * Delivers like sendPluginNotification and reports what became of it: shown on the present client, accepted by
+   * the push service for a device, withheld because the present client is looking at the agent, or reached no one.
+   */
+  public async deliverPluginNotification(
+    params: PluginNotificationDelivery,
+  ): Promise<PluginNotificationResult> {
     const clientEntries: Array<{
       ws: WebSocketLike;
       state: ClientPresenceState;
@@ -3360,30 +3378,32 @@ export class VoiceAssistantWebSocketServer {
       nowMs,
     });
 
-    if (plan.shouldPush) {
-      void this.pushNotificationSender
-        .send(
-          {
-            title: params.title,
-            body: params.body,
-            data: {
-              kind: "plugin",
-              serverId: this.serverId,
-              pluginId: params.pluginId,
-              notificationId: params.notificationId,
-              ...(params.open ? { open: params.open } : {}),
-              ...(params.data ? { data: params.data } : {}),
+    const pushed: Promise<PluginNotificationResult> | null = plan.shouldPush
+      ? this.pushNotificationSender
+          .send(
+            {
+              title: params.title,
+              body: params.body,
+              data: {
+                kind: "plugin",
+                serverId: this.serverId,
+                pluginId: params.pluginId,
+                notificationId: params.notificationId,
+                ...(params.open ? { open: params.open } : {}),
+                ...(params.data ? { data: params.data } : {}),
+              },
             },
-          },
-          { kind: "plugin", pluginId: params.pluginId },
-        )
-        .catch((err) => {
-          this.logger.warn(
-            { err, pluginId: params.pluginId, notificationId: params.notificationId },
-            "Failed to send plugin push notification",
-          );
-        });
-    }
+            { kind: "plugin", pluginId: params.pluginId },
+          )
+          .then((): PluginNotificationResult => ({ outcome: "push" }))
+          .catch((err: unknown): PluginNotificationResult => {
+            this.logger.warn(
+              { err, pluginId: params.pluginId, notificationId: params.notificationId },
+              "Failed to send plugin push notification",
+            );
+            return { outcome: "error", error: err instanceof Error ? err.message : String(err) };
+          })
+      : null;
 
     for (const { ws } of clientEntries) {
       const shouldNotify =
@@ -3406,7 +3426,29 @@ export class VoiceAssistantWebSocketServer {
         this.sessions.get(ws)!.session.publishToSource(ws, message.message);
       else this.sendToClient(ws, message);
     }
+    return (
+      (await pushed) ?? { outcome: plan.inAppRecipientIndex !== null ? "in_app" : "suppressed" }
+    );
   }
+}
+
+/** Where a tap on a plugin client's notification opens: the agent it names, else its workspace. */
+function pluginNotificationTarget(request: {
+  agentId?: string;
+  workspaceId?: string;
+}): PluginNotificationOpenTarget | undefined {
+  if (request.agentId) return { type: "agent", agentId: request.agentId };
+  if (request.workspaceId) return { type: "workspace", workspaceId: request.workspaceId };
+  return undefined;
+}
+
+interface PluginNotificationDelivery {
+  pluginId: string;
+  notificationId: string;
+  title: string;
+  body: string;
+  open?: PluginNotificationOpenTarget;
+  data?: Record<string, JsonValue>;
 }
 
 interface SocketRequestMetadata {

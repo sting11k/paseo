@@ -38,4 +38,44 @@ describe("PushService", () => {
       })),
     );
   });
+
+  function serviceFor(responses: Array<Response | Error>, revoked: string[] = []): PushService {
+    const sendRequest: typeof fetch = async () => {
+      const next = responses.shift();
+      if (!next) throw new Error("no response queued");
+      if (next instanceof Error) throw next;
+      return next;
+    };
+    return new PushService({
+      logger: pino({ level: "silent" }),
+      revokeToken: (token) => revoked.push(token),
+      sendRequest,
+    });
+  }
+  const tickets = (data: unknown[]) => new Response(JSON.stringify({ data }), { status: 200 });
+  const payload = { title: "1 việc cần bạn", body: "" };
+
+  test("resolves once Expo accepted the push for a device", async () => {
+    const revoked: string[] = [];
+    const service = serviceFor(
+      [tickets([{ status: "error", details: { error: "DeviceNotRegistered" } }, { status: "ok" }])],
+      revoked,
+    );
+
+    await service.sendPush(["gone", "live"], payload);
+
+    expect(revoked).toEqual(["gone"]);
+  });
+
+  test("rejects with why when the push reached no device", async () => {
+    await expect(serviceFor([]).sendPush([], payload)).rejects.toThrow("No registered push device");
+    await expect(
+      serviceFor([
+        tickets([{ status: "error", details: { error: "DeviceNotRegistered" } }]),
+      ]).sendPush(["gone"], payload),
+    ).rejects.toThrow("DeviceNotRegistered");
+    await expect(
+      serviceFor([new Response("", { status: 503 })]).sendPush(["live"], payload),
+    ).rejects.toThrow("Expo push API error 503");
+  });
 });

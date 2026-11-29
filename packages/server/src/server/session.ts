@@ -25,6 +25,8 @@ import type {
   AgentActiveTurnBehavior,
   CreationSnapshot,
   AgentCreateRequest,
+  PluginNotificationRequest,
+  PluginNotificationResult,
 } from "@getpaseo/protocol/messages";
 import type { MessageReceipts } from "./message-receipts/index.js";
 import {
@@ -521,6 +523,10 @@ export interface SessionOptions {
     expiresAtMs: number;
   };
   pushNotifications: PushNotifications;
+  /** Notifies the humans for a plugin on a client socket and says what became of it. */
+  deliverPluginNotification?: (
+    request: PluginNotificationRequest,
+  ) => Promise<PluginNotificationResult>;
   paseoHome: string;
   worktreesRoot?: string;
   agentManager: AgentManager;
@@ -853,6 +859,7 @@ export class Session {
   private workspaceBaseBranch: WorkspaceBaseBranchService | undefined;
   private readonly daemonConfigStore: DaemonConfigStore;
   private readonly pushNotifications: PushNotifications;
+  private readonly deliverPluginNotification: SessionOptions["deliverPluginNotification"];
   private readonly pluginRuntime: SessionOptions["pluginRuntime"];
   // What worktree setup and teardown commands run through: the plugins' hooks, or none.
   private get commandLifecycle(): NonNullable<SessionOptions["pluginRuntime"]> | null {
@@ -1012,6 +1019,7 @@ export class Session {
     this.onWorkspaceArchiveUpdate = options.publishWorkspaceArchiveUpdates;
     this.onWorkspaceRecovered = onWorkspaceRecovered ?? null;
     this.pushNotifications = pushNotifications;
+    this.deliverPluginNotification = options.deliverPluginNotification;
     this.paseoHome = paseoHome;
     this.messageReceipts = options.messageReceipts;
     this.agentMessages = options.agentMessages;
@@ -3750,6 +3758,22 @@ export class Session {
           payload: { requestId: msg.requestId },
         });
         return;
+      case "plugin_notification.request": {
+        // The plugin learns what became of its notification, so it can keep unseen work pending.
+        let result: PluginNotificationResult;
+        try {
+          result = this.deliverPluginNotification
+            ? await this.deliverPluginNotification(msg)
+            : { outcome: "error", error: "Notifications are unavailable" };
+        } catch (err) {
+          result = { outcome: "error", error: err instanceof Error ? err.message : String(err) };
+        }
+        this.emit({
+          type: "plugin_notification.response",
+          payload: { requestId: msg.requestId, ...result },
+        });
+        return;
+      }
       case "network.tunnel.create_ticket.request": {
         if (!this.createNetworkTunnelTicket) {
           throw new Error("Network tunnel is not available on this session");

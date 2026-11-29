@@ -156,6 +156,7 @@ import type {
   AgentSkillSelection,
   AgentSkillsStatus,
   AgentSkillsSaveResult,
+  PluginNotificationResponse,
 } from "@getpaseo/protocol/messages";
 import type {
   AgentOptionControl,
@@ -2627,6 +2628,30 @@ export class DaemonClient {
     });
   }
 
+  async sendPluginNotification(params: {
+    title: string;
+    body?: string;
+    agentId?: string;
+    workspaceId?: string;
+    pluginId?: string;
+  }): Promise<PluginNotificationResponse["payload"]> {
+    const requestId = this.createRequestId();
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "plugin_notification.request",
+        requestId,
+        title: params.title,
+        ...(params.body !== undefined ? { body: params.body } : {}),
+        ...(params.agentId !== undefined ? { agentId: params.agentId } : {}),
+        ...(params.workspaceId !== undefined ? { workspaceId: params.workspaceId } : {}),
+        ...(params.pluginId !== undefined ? { pluginId: params.pluginId } : {}),
+      },
+      responseType: "plugin_notification.response",
+      timeout: 10_000,
+    });
+  }
+
   async ping(params?: { requestId?: string; timeoutMs?: number }): Promise<{
     requestId: string;
     clientSentAt: number;
@@ -4310,11 +4335,8 @@ export class DaemonClient {
     await this.sendAgentMessage(agentId, text, { ...options, unarchive: false });
   }
 
-  async sendAgentMessage(
-    agentId: string,
-    text: string,
-    options: SendMessageOptions = {},
-  ): Promise<AgentMessageReceipt> {
+  /** Refuses options the connected host would silently ignore. */
+  private assertHostSupportsSend(options: SendMessageOptions): void {
     if (
       options.unarchive === false &&
       this.lastServerInfoMessage?.features?.archivePreservingSend !== true
@@ -4335,6 +4357,14 @@ export class DaemonClient {
     ) {
       throw new Error("Update the Paseo host to send messages with a qualified agent address.");
     }
+  }
+
+  async sendAgentMessage(
+    agentId: string,
+    text: string,
+    options: SendMessageOptions = {},
+  ): Promise<AgentMessageReceipt> {
+    this.assertHostSupportsSend(options);
     const activeTurnBehavior = this.activeTurnBehaviorForHost(options);
     const requestId = this.createRequestId();
     const messageId = options.messageId ?? crypto.randomUUID();

@@ -587,3 +587,29 @@ describe("VoiceAssistantWebSocketServer plugin notification outcome", () => {
     });
   });
 });
+
+describe("VoiceAssistantWebSocketServer plugin client notification requests", () => {
+  const request = { type: "plugin_notification.request" as const, requestId: "r-1" };
+
+  it("refuses an empty title and cuts a long one, as SDK plugin notifications do", async () => {
+    const { server, pushNotifications } = createServer();
+
+    await expect(server.pluginClientNotification({ ...request, title: "  " })).rejects.toThrow(
+      "title is required",
+    );
+    expect(
+      await server.pluginClientNotification({
+        ...request,
+        title: "x".repeat(400),
+        agentId: "supervisor",
+        pluginId: "laneworks",
+      }),
+    ).toEqual({ outcome: "push" });
+
+    expect(pushNotifications.sentWithKind).toHaveLength(1);
+    const [sent] = pushNotifications.sentWithKind;
+    expect(sent?.payload.title).toHaveLength(160);
+    expect(sent?.kind).toEqual({ kind: "plugin", pluginId: "laneworks" });
+    expect(sent?.payload.data).toMatchObject({ open: { type: "agent", agentId: "supervisor" } });
+  });
+});

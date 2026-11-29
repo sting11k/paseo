@@ -354,6 +354,7 @@ interface SessionForTestOptions {
   clientCapabilities?: SessionOptions["clientCapabilities"];
   pluginRuntime?: SessionOptions["pluginRuntime"];
   orchestrationSkills?: SessionOptions["orchestrationSkills"];
+  deliverPluginNotification?: SessionOptions["deliverPluginNotification"];
   workspaceLabelService?: WorkspaceLabelService;
 }
 
@@ -468,10 +469,50 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     daemonVersion: options.daemonVersion,
     daemonRuntimeConfig: options.daemonRuntimeConfig,
     permissions: options.permissions ?? OWNER_PERMISSIONS,
+    deliverPluginNotification: options.deliverPluginNotification,
   };
   if (options.sendToSource) sessionOptions.onMessageToSource = options.sendToSource;
   return new Session(sessionOptions);
 }
+
+test("answers a plugin notification with what became of it, an error included", async () => {
+  const messages: SessionOutboundMessage[] = [];
+  const outcomes = [
+    async () => ({ outcome: "suppressed" as const }),
+    async () => {
+      throw new Error("relay down");
+    },
+  ];
+  const deliverPluginNotification = vi.fn(async () => outcomes.shift()!());
+  const session = createSessionForTest({ messages, deliverPluginNotification });
+
+  for (const requestId of ["seen", "failed"])
+    await session.handleMessage({
+      type: "plugin_notification.request",
+      requestId,
+      title: "1 việc cần bạn",
+      agentId: "supervisor",
+      pluginId: "laneworks",
+    });
+
+  expect(deliverPluginNotification).toHaveBeenCalledWith(
+    expect.objectContaining({
+      title: "1 việc cần bạn",
+      agentId: "supervisor",
+      pluginId: "laneworks",
+    }),
+  );
+  expect(messages.filter((message) => message.type === "plugin_notification.response")).toEqual([
+    {
+      type: "plugin_notification.response",
+      payload: { requestId: "seen", outcome: "suppressed" },
+    },
+    {
+      type: "plugin_notification.response",
+      payload: { requestId: "failed", outcome: "error", error: "relay down" },
+    },
+  ]);
+});
 
 test("routes host-scoped agent skills requests through the daemon owner", async () => {
   const messages: SessionOutboundMessage[] = [];

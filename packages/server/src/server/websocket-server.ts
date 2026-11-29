@@ -23,6 +23,7 @@ import {
 import type {
   CreationSnapshot,
   PluginNotificationOpenTarget,
+  PluginNotificationRequest,
   PluginNotificationResult,
 } from "@getpaseo/protocol/messages";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
@@ -96,6 +97,7 @@ import type {
 import type { GitCommandRuntimeMetricsSnapshot } from "../utils/git-command-runtime-metrics.js";
 import { snapshotGitCommandRuntimeMetrics } from "../utils/run-git-command.js";
 import { createPluginClientId, isPluginClientId } from "./plugins/plugin-session-identity.js";
+import { validatePluginNotificationSendInput } from "./plugins/notifications.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 import { deriveProjectSlug } from "./workspace-git-metadata.js";
 import {
@@ -1770,16 +1772,7 @@ export class VoiceAssistantWebSocketServer {
           permissions,
         }),
       pushNotifications: this.pushNotifications,
-      deliverPluginNotification: (request) => {
-        const open = pluginNotificationTarget(request);
-        return this.deliverPluginNotification({
-          pluginId: request.pluginId ?? "host",
-          notificationId: randomUUID(),
-          title: request.title,
-          body: request.body ?? "",
-          ...(open ? { open } : {}),
-        });
-      },
+      deliverPluginNotification: (request) => this.pluginClientNotification(request),
       paseoHome: this.paseoHome,
       worktreesRoot: this.worktreesRoot,
       agentManager: this.agentManager,
@@ -3332,6 +3325,26 @@ export class VoiceAssistantWebSocketServer {
         this.sessions.get(ws)!.session.publishToSource(ws, message.message);
       else this.sendToClient(ws, message);
     }
+  }
+
+  /**
+   * A plugin process on a client socket asks to notify the humans. It gets the same checks as SDK plugin
+   * notifications (a title is required, long text is cut, the target is bounded) and learns the outcome.
+   */
+  public async pluginClientNotification(
+    request: PluginNotificationRequest,
+  ): Promise<PluginNotificationResult> {
+    const open = pluginNotificationTarget(request);
+    const input = validatePluginNotificationSendInput({
+      title: request.title,
+      body: request.body ?? "",
+      ...(open ? { open } : {}),
+    });
+    return this.deliverPluginNotification({
+      pluginId: request.pluginId ?? "host",
+      notificationId: randomUUID(),
+      ...input,
+    });
   }
 
   public sendPluginNotification(params: PluginNotificationDelivery): void {

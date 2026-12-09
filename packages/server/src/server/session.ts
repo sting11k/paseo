@@ -850,6 +850,28 @@ const pendingAgentRefreshes = new WeakMap<
   >
 >();
 
+/**
+ * The behavior of a send that skips the queue. An archive-preserving send never waits in the
+ * queue, so agent and queue senders steer: the nearest wait-for-turn behavior.
+ */
+function directSendBehavior(
+  msg: Pick<
+    Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
+    "activeTurnBehavior" | "sourceAgentId" | "unarchive"
+  >,
+): "steer" | "interrupt" {
+  const requested = msg.activeTurnBehavior;
+  if (requested === "steer") return "steer";
+  const waits = Boolean(msg.sourceAgentId) || requested === "queue";
+  return msg.unarchive === false && requested !== "interrupt" && waits ? "steer" : "interrupt";
+}
+
+function archivedRejection(error: unknown): { errorCode?: "AGENT_ARCHIVED" } {
+  return error instanceof Error && "code" in error && error.code === "AGENT_ARCHIVED"
+    ? { errorCode: "AGENT_ARCHIVED" }
+    : {};
+}
+
 export class Session {
   private readonly connectedHostSession: ConnectedHostSession | null;
   private readonly tunnelSession: TunnelSession | null;
@@ -10331,15 +10353,21 @@ export class Session {
         {
           agentId,
           messageId: msg.messageId,
+          unarchive: msg.unarchive,
           activeTurnBehavior: msg.activeTurnBehavior,
           textPrefix: msg.text.slice(0, 80),
         },
         "agent.session.send_agent_message",
       );
       const requested = msg.activeTurnBehavior;
+      // An archive-preserving send is admitted atomically against archive, so it skips the queue.
+      const preserveArchive = msg.unarchive === false;
+      const queues = !preserveArchive && (Boolean(msg.sourceAgentId) || requested === "queue");
+      const directBehavior = directSendBehavior(msg);
       const request = {
         prompt,
         ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
+        ...(preserveArchive ? { unarchive: false } : {}),
         sourceAgentId: msg.sourceAgentId,
         sourceAgentServerId: msg.sourceAgentServerId,
         sessionMode: msg.sessionMode,
@@ -10391,10 +10419,20 @@ export class Session {
           attachments: msg.images?.length ? undefined : msg.attachments,
           ...(msg.images?.length ? { resolveAttachments: () => this.queuedAttachments(msg) } : {}),
           ...(uploadedImages.length > 0 ? { uploadedImages } : {}),
+          ...(preserveArchive && msg.sourceAgentId
+            ? {
+                source: {
+                  kind: "agent-message" as const,
+                  agentId: msg.sourceAgentId,
+                  serverId: msg.sourceAgentServerId,
+                },
+              }
+            : {}),
           messageId: msg.messageId,
           fingerprint,
-          activeTurnBehavior: requested === "steer" ? "steer" : "interrupt",
+          activeTurnBehavior: directBehavior,
           sessionMode: msg.sessionMode,
+          unarchive: msg.unarchive,
           clearPendingPermissions: true,
           beforeDispatch,
           logger: this.sessionLogger,
@@ -10417,22 +10455,26 @@ export class Session {
           );
         }
       };
-      if (msg.sourceAgentId || requested === "queue") {
-        // The queue owns the message until it is delivered, so a retry is answered at once.
-        if (msg.messageId)
-          await this.messageReceipts.accept({
-            agentId,
-            messageId: msg.messageId,
-            request,
-            admit: enqueue,
-          });
-        else await enqueue();
-        await this.agentQueue.flush({ agentId });
-      } else if (msg.messageId) {
-        await this.messageReceipts.send({ agentId, messageId: msg.messageId, request, send });
-      } else {
-        await send(async () => {});
-      }
+      const deliver = async () => {
+        if (queues) {
+          // The queue owns the message until it is delivered, so a retry is answered at once.
+          if (msg.messageId)
+            await this.messageReceipts.accept({
+              agentId,
+              messageId: msg.messageId,
+              request,
+              admit: enqueue,
+            });
+          else await enqueue();
+          await this.agentQueue.flush({ agentId });
+        } else if (msg.messageId) {
+          await this.messageReceipts.send({ agentId, messageId: msg.messageId, request, send });
+        } else {
+          await send(async () => {});
+        }
+      };
+      if (preserveArchive) await this.agentManager.admitPromptIfNotArchived(agentId, deliver);
+      else await deliver();
 
       this.emit({
         type: "send_agent_message_response",
@@ -10461,6 +10503,7 @@ export class Session {
           agentId: resolved.agentId,
           accepted: false,
           error: errorToFriendlyMessage(error),
+          ...archivedRejection(error),
         },
       });
     }

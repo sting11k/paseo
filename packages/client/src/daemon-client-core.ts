@@ -708,6 +708,8 @@ export interface AgentMessageReceipt {
 }
 
 export interface SendMessageOptions {
+  /** False refuses archived recipients at host admission. */
+  unarchive?: boolean;
   sourceAgentId?: string;
   sourceAgentServerId?: string;
   sessionMode?: string;
@@ -4811,11 +4813,31 @@ export class DaemonClientCore {
   // Agent Interaction
   // ============================================================================
 
+  private assertArchivePreservingSendSupport(options: SendMessageOptions): void {
+    if (
+      options.unarchive === false &&
+      this.lastServerInfoMessage?.features?.archivePreservingSend !== true
+    ) {
+      throw Object.assign(new Error("Update the Paseo host for archive-preserving sends."), {
+        code: "ARCHIVE_PRESERVING_SEND_UNSUPPORTED",
+      });
+    }
+  }
+
+  async sendIfNotArchived(
+    agentId: string,
+    text: string,
+    options: SendMessageOptions = {},
+  ): Promise<void> {
+    await this.sendAgentMessage(agentId, text, { ...options, unarchive: false });
+  }
+
   async sendAgentMessage(
     agentId: string,
     text: string,
     options: SendMessageOptions = {},
   ): Promise<AgentMessageReceipt> {
+    this.assertArchivePreservingSendSupport(options);
     if (
       options.sourceAgentId &&
       this.lastServerInfoMessage?.features?.agentMessageProvenance !== true
@@ -4836,6 +4858,7 @@ export class DaemonClientCore {
       requestId,
       agentId,
       text,
+      unarchive: options.unarchive,
       sourceAgentId: options.sourceAgentId,
       sourceAgentServerId: options.sourceAgentServerId,
       sessionMode: options.sessionMode,
@@ -4860,7 +4883,9 @@ export class DaemonClientCore {
       },
     });
     if (!payload.accepted) {
-      throw new Error(payload.error ?? "sendAgentMessage rejected");
+      throw Object.assign(new Error(payload.error ?? "sendAgentMessage rejected"), {
+        code: payload.errorCode,
+      });
     }
     return {
       ...(payload.deliveryStatus ? { deliveryStatus: payload.deliveryStatus } : {}),

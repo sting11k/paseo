@@ -35,6 +35,7 @@ const LEGACY_PUSH_NOTIFICATION_PREFERENCES: NotificationPreferences = {
 export interface PushNotifications {
   renew(token: string, preferences?: NotificationPreferencesInput): void;
   revoke(token: string): void;
+  /** Resolves once the push was accepted for at least one device; rejects with why it reached none. */
   send(payload: PushPayload, kind?: NotificationKind): Promise<void>;
 }
 
@@ -78,7 +79,12 @@ export function createPushNotifications(options: {
         { tokenCount: tokens.length, activeTokenCount: subscriptions.length, kind },
         "Sending push notification",
       );
-      if (tokens.length === 0) return;
+      if (tokens.length === 0)
+        throw new Error(
+          subscriptions.length === 0
+            ? "No registered push device"
+            : "No registered push device accepts this notification",
+        );
       await deliver(tokens, payload);
     },
   };

@@ -47,6 +47,7 @@ import type {
   SessionOutboundMessage,
   WorkspaceDescriptorPayload,
   WorkspaceCreateRequest,
+  PluginNotificationResponse,
 } from "@getpaseo/protocol/messages";
 import { DaemonClient, type CreateAgentRequestOptions } from "./daemon-client.js";
 export { DaemonRpcError } from "./daemon-client.js";
@@ -669,6 +670,22 @@ export interface PaseoConfigActions {
   ): Promise<{ requestId: string; config: MutableDaemonConfig }>;
 }
 
+export interface PaseoNotificationActions {
+  /**
+   * Shows a notification on connected Paseo clients and, when no client is
+   * present, pushes to registered mobile devices. `agentId` routes the tap to
+   * that agent's chat. Resolves with what became of it; `outcome` is absent
+   * from daemons that predate reporting it.
+   */
+  send(params: {
+    title: string;
+    body?: string;
+    agentId?: string;
+    workspaceId?: string;
+    pluginId?: string;
+  }): Promise<PluginNotificationResponse["payload"]>;
+}
+
 export interface PaseoApi {
   readonly hosts: PaseoHostActions;
   dispose(): Promise<void>;
@@ -679,6 +696,7 @@ export interface PaseoApi {
   readonly agents: PaseoAgentActions;
   readonly providers: PaseoProviderActions;
   readonly config: PaseoConfigActions;
+  readonly notifications: PaseoNotificationActions;
 }
 
 export interface PaseoClient extends PaseoApi {
@@ -985,6 +1003,9 @@ export function createPaseoApi(
     config: {
       get: (requestId) => daemonClient.getDaemonConfig(requestId),
       patch: (patch, requestId) => daemonClient.patchDaemonConfig(patch, requestId),
+    },
+    notifications: {
+      send: (params) => daemonClient.sendPluginNotification(params),
     },
   };
 }

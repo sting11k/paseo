@@ -556,6 +556,9 @@
               "enabled": {
                 "type": "boolean"
               },
+              "hidden": {
+                "type": "boolean"
+              },
               "order": {
                 "type": "number"
               }

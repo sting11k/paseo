@@ -3628,6 +3628,32 @@ export const PushUnregisterResponseSchema = z.object({
   }),
 });
 
+// A plugin process on a client socket asks the daemon to notify the humans. Delivery goes through the same
+// `plugin.notification` event, presence plan and device preferences as SDK plugin notifications; `agentId`
+// (or `workspaceId`) is where a tap opens. Unlike the SDK send, the response says what became of it.
+export const PluginNotificationRequestSchema = z.object({
+  type: z.literal("plugin_notification.request"),
+  requestId: z.string(),
+  title: z.string(),
+  body: z.string().optional(),
+  agentId: z.string().optional(),
+  workspaceId: z.string().optional(),
+  pluginId: z.string().optional(),
+});
+
+// Shown on the present client (in_app), accepted by the push service for a device (push), withheld because a
+// present client is already looking at the target agent (suppressed), or reached no one (error, with why).
+export const PluginNotificationOutcomeSchema = z.enum(["in_app", "push", "suppressed", "error"]);
+
+export const PluginNotificationResponseSchema = z.object({
+  type: z.literal("plugin_notification.response"),
+  payload: z.object({
+    requestId: z.string(),
+    outcome: PluginNotificationOutcomeSchema.optional(),
+    error: z.string().optional(),
+  }),
+});
+
 // ============================================================================
 // Terminal Messages
 // ============================================================================
@@ -4151,6 +4177,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ListCommandsRequestSchema,
   RegisterPushTokenMessageSchema,
   PushUnregisterRequestSchema,
+  PluginNotificationRequestSchema,
   ListTerminalsRequestSchema,
   SubscribeTerminalsRequestSchema,
   UnsubscribeTerminalsRequestSchema,
@@ -8032,6 +8059,13 @@ export const PluginNotificationMessageSchema = z.object({
 });
 
 export type PluginNotificationMessage = z.infer<typeof PluginNotificationMessageSchema>;
+export type PluginNotificationRequest = z.infer<typeof PluginNotificationRequestSchema>;
+export type PluginNotificationResponse = z.infer<typeof PluginNotificationResponseSchema>;
+export type PluginNotificationOutcome = z.infer<typeof PluginNotificationOutcomeSchema>;
+export interface PluginNotificationResult {
+  outcome: PluginNotificationOutcome;
+  error?: string;
+}
 
 export const DaemonUpdateResponseSchema = z.object({
   type: z.literal("daemon.update.response"),
@@ -8462,6 +8496,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   StatusMessageSchema,
   PongMessageSchema,
   PushUnregisterResponseSchema,
+  PluginNotificationResponseSchema,
   RpcErrorMessageSchema,
   ArtifactMessageSchema,
   AgentUpdateMessageSchema,

@@ -560,3 +560,108 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
     expect(pushNotifications.sent).toHaveLength(CAP + 7);
   });
 });
+
+function connectPluginClient(
+  server: VoiceAssistantWebSocketServer,
+  activity: { focusedAgentId: string | null; appVisible: boolean },
+) {
+  const ws = createOpenSocket();
+  const delivery = new SessionDelivery(() => {});
+  delivery.attach(ws, true);
+  const published: { payload: { shouldNotify: boolean; open?: unknown } }[] = [];
+  asInternals<WebSocketServerInternals>(server).sessions.set(ws, {
+    kind: "trusted",
+    session: {
+      ...createSessionWithActivity({ deviceType: "web", lastActivityAt: new Date(), ...activity }),
+      delivery,
+      wantsSourceEvent: () => true,
+      wantsSourceNotification: () => true,
+      publishToSource: (
+        _source: object,
+        message: { payload: { shouldNotify: boolean; open?: unknown } },
+      ) => published.push(message),
+    },
+    clientId: "client-test",
+    appVersion: null,
+    connectionLogger: createLogger(),
+    sockets: new Set([ws]),
+    externalDisconnectCleanupTimeout: null,
+  });
+  return published;
+}
+
+describe("VoiceAssistantWebSocketServer plugin notification outcome", () => {
+  const notice = {
+    pluginId: "laneworks",
+    notificationId: "n-1",
+    title: "1 việc cần bạn",
+    body: "",
+    open: { type: "agent" as const, agentId: "supervisor" },
+  };
+
+  it("reports in_app when a present client elsewhere is told to show it", async () => {
+    const { server, pushNotifications } = createServer();
+    const published = connectPluginClient(server, { focusedAgentId: "other", appVisible: true });
+
+    expect(await server.deliverPluginNotification(notice)).toEqual({ outcome: "in_app" });
+    expect(published.map((message) => message.payload.shouldNotify)).toEqual([true]);
+    expect(published[0]?.payload.open).toEqual(notice.open);
+    expect(pushNotifications.sent).toEqual([]);
+  });
+
+  it("reports suppressed when a present client is already looking at the agent", async () => {
+    const { server, pushNotifications } = createServer();
+    const published = connectPluginClient(server, {
+      focusedAgentId: "supervisor",
+      appVisible: true,
+    });
+
+    expect(await server.deliverPluginNotification(notice)).toEqual({ outcome: "suppressed" });
+    expect(published.map((message) => message.payload.shouldNotify)).toEqual([false]);
+    expect(pushNotifications.sent).toEqual([]);
+  });
+
+  it("reports push once the push service accepted it, and error with why when it reached no device", async () => {
+    const { server, pushNotifications } = createServer();
+    expect(await server.deliverPluginNotification(notice)).toEqual({ outcome: "push" });
+    expect(pushNotifications.sentWithKind.map((entry) => entry.kind)).toEqual([
+      { kind: "plugin", pluginId: "laneworks" },
+    ]);
+
+    const failing = createServer(undefined, {
+      send: async () => {
+        throw new Error("No registered push device");
+      },
+    });
+    expect(await failing.server.deliverPluginNotification(notice)).toEqual({
+      outcome: "error",
+      error: "No registered push device",
+    });
+  });
+});
+
+describe("VoiceAssistantWebSocketServer plugin client notification requests", () => {
+  const request = { type: "plugin_notification.request" as const, requestId: "r-1" };
+
+  it("refuses an empty title and cuts a long one, as SDK plugin notifications do", async () => {
+    const { server, pushNotifications } = createServer();
+
+    await expect(server.pluginClientNotification({ ...request, title: "  " })).rejects.toThrow(
+      "title is required",
+    );
+    expect(
+      await server.pluginClientNotification({
+        ...request,
+        title: "x".repeat(400),
+        agentId: "supervisor",
+        pluginId: "laneworks",
+      }),
+    ).toEqual({ outcome: "push" });
+
+    expect(pushNotifications.sentWithKind).toHaveLength(1);
+    const [sent] = pushNotifications.sentWithKind;
+    expect(sent?.payload.title).toHaveLength(160);
+    expect(sent?.kind).toEqual({ kind: "plugin", pluginId: "laneworks" });
+    expect(sent?.payload.data).toMatchObject({ open: { type: "agent", agentId: "supervisor" } });
+  });
+});

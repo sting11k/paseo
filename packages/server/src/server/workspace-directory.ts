@@ -655,19 +655,26 @@ export class WorkspaceDirectory {
         { status: "done", hasRunningActivity: false },
       ]),
     );
-    this.applyAgentBucketContributions({
+    const backgroundWorkspaceIds = await this.resolveBackgroundWorkspaceIds(
+      input.records,
       activeAgents,
-      descriptorsByWorkspaceId: statusHolders,
-    });
+    );
     const activityEntriesByWorkspaceId = this.applyTerminalContributions(
       terminalContributions,
       statusHolders,
     );
+    this.applyAgentBucketContributions({
+      activeAgents,
+      descriptorsByWorkspaceId: statusHolders,
+      backgroundWorkspaceIds,
+      activityEntriesByWorkspaceId,
+    });
     this.applyProviderSubagentContributions({
       activeAgents,
       providerSubagentActivity,
       descriptorsByWorkspaceId: statusHolders,
       activityEntriesByWorkspaceId,
+      backgroundWorkspaceIds,
     });
     return {
       statusHolders,
@@ -690,6 +697,44 @@ export class WorkspaceDirectory {
         this.bucketHistoryByWorkspaceId.delete(workspaceId);
       }
     }
+  }
+
+  private async resolveBackgroundWorkspaceIds(
+    records: readonly { workspaceId: string; background?: boolean }[],
+    activeAgents: readonly AgentSnapshotPayload[],
+  ): Promise<Set<string>> {
+    const known = new Map<string, boolean>();
+    for (const workspace of records) {
+      if (typeof workspace.background === "boolean") {
+        known.set(workspace.workspaceId, workspace.background);
+      }
+    }
+    const unknownIds = new Set<string>();
+    for (const agent of activeAgents) {
+      if (agent.workspaceId && !known.has(agent.workspaceId)) {
+        unknownIds.add(agent.workspaceId);
+      }
+    }
+    if (unknownIds.size > 0) {
+      const lookups = await Promise.all(
+        Array.from(
+          unknownIds,
+          async (workspaceId) =>
+            [
+              workspaceId,
+              (await this.deps.workspaceRegistry.get(workspaceId))?.background === true,
+            ] as const,
+        ),
+      );
+      for (const [workspaceId, isBg] of lookups) {
+        known.set(workspaceId, isBg);
+      }
+    }
+    const backgroundIds = new Set<string>();
+    for (const [workspaceId, isBg] of known) {
+      if (isBg) backgroundIds.add(workspaceId);
+    }
+    return backgroundIds;
   }
 
   private updateBucketHistoryFromAggregation(input: {
@@ -727,14 +772,25 @@ export class WorkspaceDirectory {
     providerSubagentActivity: ProviderSubagentWorkspaceActivity[];
     descriptorsByWorkspaceId: Map<string, WorkspaceStatusHolder>;
     activityEntriesByWorkspaceId: Map<string, WorkspaceBucketTimestampEntry[]>;
+    backgroundWorkspaceIds?: ReadonlySet<string>;
   }): void {
     const {
       activeAgents,
       providerSubagentActivity,
       descriptorsByWorkspaceId,
       activityEntriesByWorkspaceId,
+      backgroundWorkspaceIds,
     } = params;
     const activeAgentsById = new Map(activeAgents.map((agent) => [agent.id, agent] as const));
+
+    const applyRunning = (workspaceId: string, changedAtIso: string) => {
+      const descriptor = descriptorsByWorkspaceId.get(workspaceId);
+      if (!descriptor) return;
+      recordWorkspaceBucket(descriptor, "running");
+      const entries = activityEntriesByWorkspaceId.get(workspaceId) ?? [];
+      entries.push({ bucket: "running", changedAtIso });
+      activityEntriesByWorkspaceId.set(workspaceId, entries);
+    };
 
     for (const subagent of providerSubagentActivity) {
       if (subagent.status !== "running") {
@@ -746,30 +802,43 @@ export class WorkspaceDirectory {
       }
       const workspaceAgent = resolveWorkspaceRootAgent(parent, activeAgentsById);
       const workspaceId = workspaceAgent?.workspaceId;
-      if (!workspaceId) {
-        continue;
+      if (workspaceId) {
+        applyRunning(workspaceId, subagent.updatedAt);
       }
-      const descriptor = descriptorsByWorkspaceId.get(workspaceId);
-      if (!descriptor) {
-        continue;
+      if (workspaceId && backgroundWorkspaceIds?.has(workspaceId)) {
+        const visibleAncestorWorkspaceId = resolveVisibleAncestorWorkspaceId(
+          parent,
+          activeAgentsById,
+          backgroundWorkspaceIds,
+        );
+        if (visibleAncestorWorkspaceId && visibleAncestorWorkspaceId !== workspaceId) {
+          applyRunning(visibleAncestorWorkspaceId, subagent.updatedAt);
+        }
       }
-      recordWorkspaceBucket(descriptor, "running");
-      const entries = activityEntriesByWorkspaceId.get(workspaceId) ?? [];
-      entries.push({ bucket: "running", changedAtIso: subagent.updatedAt });
-      activityEntriesByWorkspaceId.set(workspaceId, entries);
     }
   }
 
   // Aggregate each agent's state bucket into its owning workspace descriptor,
   // keeping the highest-priority bucket. A record's owner IS its `workspaceId`;
-  // status never fans out to same-cwd siblings. A subagent in another workspace
-  // is a root for that workspace. Same-workspace descendants contribute only
-  // running (a turn) or waiting (background work) to the nearest ancestor in that workspace.
+  // status never fans out to same-cwd siblings. A subagent in another visible
+  // workspace is a root for that workspace. Same-workspace descendants contribute
+  // running (a turn) or waiting (background work) to the nearest ancestor in that
+  // workspace. Active agents inside hidden `background: true` workspaces also roll
+  // up needs_input/running/waiting to the nearest visible ancestor workspace along
+  // their `parentAgentId` chain so sidebar status stays live when work runs in
+  // background seat workspaces.
   private applyAgentBucketContributions(params: {
     activeAgents: AgentSnapshotPayload[];
     descriptorsByWorkspaceId: Map<string, WorkspaceStatusHolder>;
+    backgroundWorkspaceIds?: ReadonlySet<string>;
+    activityEntriesByWorkspaceId?: Map<string, WorkspaceBucketTimestampEntry[]>;
   }): void {
-    const { activeAgents, descriptorsByWorkspaceId } = params;
+    const {
+      activeAgents,
+      descriptorsByWorkspaceId,
+      backgroundWorkspaceIds,
+      activityEntriesByWorkspaceId,
+    } = params;
     const activeAgentsById = new Map(activeAgents.map((agent) => [agent.id, agent] as const));
 
     for (const agent of activeAgents) {
@@ -778,29 +847,71 @@ export class WorkspaceDirectory {
         continue;
       }
       const isWorkspaceRoot = workspaceAgent.id === agent.id;
-      if (!isWorkspaceRoot && !isAgentBusy(agent)) {
-        continue;
-      }
-      const bucket = isWorkspaceRoot
-        ? deriveAgentStateBucket({
-            status: agent.status,
-            pendingPermissionCount: agent.pendingPermissions?.length ?? 0,
-            requiresAttention: agent.requiresAttention,
-            attentionReason: agent.attentionReason ?? null,
-            backgroundWork: agent.backgroundWork,
-            waitingOn: agent.waitingOn,
-          })
-        : descendantBucket(agent);
-
       const workspaceId = workspaceAgent.workspaceId;
-      if (!workspaceId) {
-        continue;
+      if (workspaceId && (isWorkspaceRoot || isAgentBusy(agent))) {
+        const bucket = isWorkspaceRoot
+          ? deriveAgentStateBucket({
+              status: agent.status,
+              pendingPermissionCount: agent.pendingPermissions?.length ?? 0,
+              requiresAttention: agent.requiresAttention,
+              attentionReason: agent.attentionReason ?? null,
+              backgroundWork: agent.backgroundWork,
+              waitingOn: agent.waitingOn,
+            })
+          : descendantBucket(agent);
+        const existing = descriptorsByWorkspaceId.get(workspaceId);
+        if (existing) {
+          recordWorkspaceBucket(existing, bucket);
+        }
       }
-      const existing = descriptorsByWorkspaceId.get(workspaceId);
-      if (!existing) {
-        continue;
+
+      if (agent.workspaceId && backgroundWorkspaceIds?.has(agent.workspaceId)) {
+        this.applyBackgroundDescendantContribution({
+          agent,
+          workspaceId,
+          activeAgentsById,
+          backgroundWorkspaceIds,
+          descriptorsByWorkspaceId,
+          activityEntriesByWorkspaceId,
+        });
       }
-      recordWorkspaceBucket(existing, bucket);
+    }
+  }
+
+  private applyBackgroundDescendantContribution(params: {
+    agent: AgentSnapshotPayload;
+    workspaceId: string | undefined;
+    activeAgentsById: ReadonlyMap<string, AgentSnapshotPayload>;
+    backgroundWorkspaceIds: ReadonlySet<string>;
+    descriptorsByWorkspaceId: Map<string, WorkspaceStatusHolder>;
+    activityEntriesByWorkspaceId?: Map<string, WorkspaceBucketTimestampEntry[]>;
+  }): void {
+    const {
+      agent,
+      workspaceId,
+      activeAgentsById,
+      backgroundWorkspaceIds,
+      descriptorsByWorkspaceId,
+      activityEntriesByWorkspaceId,
+    } = params;
+    const bgBucket = backgroundDescendantBucket(agent);
+    if (!bgBucket) return;
+    const visibleWorkspaceId = resolveVisibleAncestorWorkspaceId(
+      agent,
+      activeAgentsById,
+      backgroundWorkspaceIds,
+    );
+    if (!visibleWorkspaceId || visibleWorkspaceId === workspaceId) return;
+    const target = descriptorsByWorkspaceId.get(visibleWorkspaceId);
+    if (!target) return;
+    recordWorkspaceBucket(target, bgBucket);
+    if (activityEntriesByWorkspaceId) {
+      const entries = activityEntriesByWorkspaceId.get(visibleWorkspaceId) ?? [];
+      entries.push({
+        bucket: bgBucket,
+        changedAtIso: agent.updatedAt ?? agent.createdAt ?? new Date().toISOString(),
+      });
+      activityEntriesByWorkspaceId.set(visibleWorkspaceId, entries);
     }
   }
 
@@ -1562,6 +1673,45 @@ function groupAgentsByWorkspaceId(
 
 function descendantBucket(agent: AgentSnapshotPayload): "running" | "waiting" {
   return isAgentTurnRunning(agent) ? "running" : "waiting";
+}
+
+function backgroundDescendantBucket(
+  agent: AgentSnapshotPayload,
+): "needs_input" | "running" | "waiting" | null {
+  if ((agent.pendingPermissions?.length ?? 0) > 0 || agent.attentionReason === "permission") {
+    return "needs_input";
+  }
+  if (isAgentTurnRunning(agent)) {
+    return "running";
+  }
+  if (isAgentBusy(agent)) {
+    return "waiting";
+  }
+  return null;
+}
+
+/**
+ * Walks up `parentAgentId` from an agent inside a hidden `background: true` workspace
+ * until it reaches an ancestor living in a visible (`!background`) workspace.
+ */
+function resolveVisibleAncestorWorkspaceId(
+  agent: AgentSnapshotPayload,
+  activeAgentsById: ReadonlyMap<string, AgentSnapshotPayload>,
+  backgroundWorkspaceIds: ReadonlySet<string>,
+): string | null {
+  const seen = new Set<string>([agent.id]);
+  let current = agent;
+  while (true) {
+    const parentAgentId = getParentAgentIdFromLabels(current.labels);
+    if (!parentAgentId || seen.has(parentAgentId)) return null;
+    const parent = activeAgentsById.get(parentAgentId);
+    if (!parent) return null;
+    if (parent.workspaceId && !backgroundWorkspaceIds.has(parent.workspaceId)) {
+      return parent.workspaceId;
+    }
+    seen.add(parentAgentId);
+    current = parent;
+  }
 }
 
 export function resolveWorkspaceDescriptorName(input: {

@@ -2075,4 +2075,152 @@ describe("WorkspaceDirectory.queryWorkspaces and getWorkspace", () => {
     expect(page2.pageInfo).toMatchObject({ hasMore: true, totalCount: 3 });
     expect(builtIds).toEqual(["wks_running"]);
   });
+
+  test("active agents in background seat workspaces propagate running and needs_input to their visible ancestor workspace", async () => {
+    const workspaces = [
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_supervisor",
+        projectId: prjAlpha.projectId,
+        cwd: "/repo/alpha",
+        kind: "local_checkout",
+        displayName: "alpha",
+        createdAt: NOW,
+        updatedAt: NOW,
+      }),
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_bg_lead",
+        projectId: prjAlpha.projectId,
+        cwd: "/repo/alpha/.laneworks/lead",
+        kind: "directory",
+        displayName: "lead-bg",
+        background: true,
+        createdAt: NOW,
+        updatedAt: NOW,
+      }),
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_bg_peer",
+        projectId: prjAlpha.projectId,
+        cwd: "/repo/alpha/.laneworks/peer",
+        kind: "directory",
+        displayName: "peer-bg",
+        background: true,
+        createdAt: NOW,
+        updatedAt: NOW,
+      }),
+      createPersistedWorkspaceRecord({
+        workspaceId: "wks_other_visible",
+        projectId: prjAlpha.projectId,
+        cwd: "/repo/alpha/other",
+        kind: "worktree",
+        displayName: "other-visible",
+        createdAt: NOW,
+        updatedAt: NOW,
+      }),
+    ];
+    const baseAgent = {
+      provider: "codex",
+      createdAt: NOW,
+      updatedAt: NOW,
+    };
+
+    const run = async (peerPatch: Partial<AgentSnapshotPayload>) => {
+      const agents: AgentSnapshotPayload[] = [
+        {
+          ...baseAgent,
+          id: "ag-sup",
+          cwd: "/repo/alpha",
+          workspaceId: "wks_supervisor",
+          status: "idle",
+        } as AgentSnapshotPayload,
+        {
+          ...baseAgent,
+          id: "ag-lead",
+          cwd: "/repo/alpha/.laneworks/lead",
+          workspaceId: "wks_bg_lead",
+          status: "idle",
+          labels: { [PARENT_AGENT_ID_LABEL]: "ag-sup" },
+        } as AgentSnapshotPayload,
+        {
+          ...baseAgent,
+          id: "ag-peer",
+          cwd: "/repo/alpha/.laneworks/peer",
+          workspaceId: "wks_bg_peer",
+          status: "idle",
+          labels: { [PARENT_AGENT_ID_LABEL]: "ag-lead" },
+          ...peerPatch,
+        } as AgentSnapshotPayload,
+        // A running child in another VISIBLE workspace must NOT affect wks_supervisor.
+        {
+          ...baseAgent,
+          id: "ag-other",
+          cwd: "/repo/alpha/other",
+          workspaceId: "wks_other_visible",
+          status: "running",
+          labels: { [PARENT_AGENT_ID_LABEL]: "ag-sup" },
+        } as AgentSnapshotPayload,
+      ];
+      const directory = new WorkspaceDirectory({
+        getArchivingAt: () => null,
+        logger: createTestLogger(),
+        projectRegistry: { list: async () => [prjAlpha] },
+        workspaceRegistry: {
+          listActive: async () => workspaces,
+          get: async (id) => workspaces.find((w) => w.workspaceId === id) ?? null,
+        },
+        // Mirrors session.ts -> AgentDirectory.list({ workspaceIds, includeBackground: true, includeAncestors: true }),
+        // which includes background-workspace descendants of requested visible workspaces.
+        listAgentPayloads: async () => agents,
+        workspaceLastUserMessageTimes: async () => new Map(),
+        listProviderSubagentActivity: async () => [],
+        listTerminalActivityContributions: async () => [],
+        isProviderVisibleToClient: () => true,
+        resolveWorkspaceName: (workspace) => workspace.displayName,
+        buildWorkspaceDescriptor: async ({ workspace }) => ({
+          id: workspace.workspaceId,
+          projectId: workspace.projectId,
+          projectDisplayName: prjAlpha.displayName,
+          projectCustomName: null,
+          projectRootPath: prjAlpha.rootPath,
+          workspaceDirectory: workspace.cwd,
+          projectKind: "git",
+          workspaceKind: workspace.kind,
+          background: workspace.background,
+          name: workspace.displayName,
+          archivingAt: null,
+          status: "done",
+          activityAt: null,
+          diffStat: null,
+          gitRuntime: null,
+          githubRuntime: null,
+        }),
+      });
+      const response = await directory.listFetchEntries({
+        type: "fetch_workspaces_request",
+        requestId: "req-bg-rollup",
+      });
+      return new Map(response.entries.map((entry) => [entry.id, entry.status]));
+    };
+
+    // Running Peer two hops down through background workspaces rolls up to Supervisor workspace.
+    const runningMap = await run({ status: "running" });
+    expect(runningMap.get("wks_supervisor")).toBe("running");
+    expect(runningMap.get("wks_other_visible")).toBe("running");
+
+    // Permission-blocked Peer rolls up needs_input to Supervisor workspace.
+    const permMap = await run({
+      status: "idle",
+      requiresAttention: true,
+      attentionReason: "permission",
+    });
+    expect(permMap.get("wks_supervisor")).toBe("needs_input");
+
+    // Idle finished Peer does not keep Supervisor workspace marked active (even with running child in another visible workspace).
+    const doneMap = await run({
+      status: "idle",
+      requiresAttention: true,
+      attentionReason: "finished",
+    });
+    expect(doneMap.get("wks_supervisor")).toBe("done");
+    expect(doneMap.get("wks_other_visible")).toBe("running");
+  });
 });

@@ -407,6 +407,48 @@ export class AgentDirectory {
     }
   }
 
+  private async appendBackgroundDescendants(
+    live: ManagedAgent[],
+    selectedLive: ManagedAgent[],
+    records: StoredAgentRecord[],
+  ): Promise<void> {
+    const selectedIds = new Set([...selectedLive, ...records].map((agent) => agent.id));
+    if (selectedIds.size === 0) return;
+    const childrenByParent = new Map<string, ManagedAgent[]>();
+    for (const agent of live) {
+      if (agent.background || !agent.workspaceId) continue;
+      const parentId = getParentAgentIdFromLabels(agent.labels);
+      if (!parentId) continue;
+      const children = childrenByParent.get(parentId) ?? [];
+      children.push(agent);
+      childrenByParent.set(parentId, children);
+    }
+    if (childrenByParent.size === 0) return;
+
+    const backgroundByWorkspaceId = new Map<string, boolean>();
+    const isBackgroundWorkspace = async (workspaceId: string): Promise<boolean> => {
+      const cached = backgroundByWorkspaceId.get(workspaceId);
+      if (cached !== undefined) return cached;
+      const isBg = (await this.deps.workspaces.get(workspaceId))?.background === true;
+      backgroundByWorkspaceId.set(workspaceId, isBg);
+      return isBg;
+    };
+
+    const queue = [...selectedIds];
+    for (let i = 0; i < queue.length; i += 1) {
+      const children = childrenByParent.get(queue[i]);
+      if (!children) continue;
+      for (const child of children) {
+        if (selectedIds.has(child.id) || !child.workspaceId) continue;
+        // Only descend into hidden background workspaces; visible workspaces own their own status.
+        if (!(await isBackgroundWorkspace(child.workspaceId))) continue;
+        selectedIds.add(child.id);
+        selectedLive.push(child);
+        queue.push(child.id);
+      }
+    }
+  }
+
   async list(filter?: {
     workspaceIds?: Iterable<string>;
     /** Include parent chains by ID for workspace root classification. */
@@ -429,6 +471,9 @@ export class AgentDirectory {
       : live;
     if (filter?.includeAncestors && requested) {
       await this.appendAncestors(live, selectedLive, records);
+      if (visibility === true) {
+        await this.appendBackgroundDescendants(live, selectedLive, records);
+      }
     }
 
     const workspaceIds = new Set(

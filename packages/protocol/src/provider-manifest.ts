@@ -32,6 +32,8 @@ export interface AgentProviderDefinition {
   docsUrl?: string;
   enabledByDefault?: boolean;
   catalogRefresh?: ProviderCatalogRefreshMode;
+  /** Hidden providers are omitted from pickers but remain usable by API and plugin callers. */
+  hidden?: boolean;
   defaultModeId: string | null;
   modes: AgentProviderModeDefinition[];
   voice?: {

@@ -5,7 +5,9 @@ import {
   hasOpenAgentTab,
   isDelegatedAgent,
   isOpenAgentTabLabel,
+  isPaseoToolsDisabledByLabels,
   PARENT_AGENT_ID_LABEL,
+  PASEO_TOOLS_LABEL,
 } from "./agent-labels.js";
 
 describe("agent label policy", () => {
@@ -35,5 +37,15 @@ describe("agent label policy", () => {
     expect(isOpenAgentTabLabel(getOpenAgentTabLabel("client-a"))).toBe(true);
     expect(isOpenAgentTabLabel("paseo.open-agent-tab")).toBe(false);
     expect(isOpenAgentTabLabel("custom.open-agent-tab.client-a")).toBe(false);
+  });
+
+  test("disables Paseo tools only when paseo.paseo-tools label is explicitly false", () => {
+    expect(isPaseoToolsDisabledByLabels({ [PASEO_TOOLS_LABEL]: "false" })).toBe(true);
+    expect(isPaseoToolsDisabledByLabels({ [PASEO_TOOLS_LABEL]: " FALSE \n" })).toBe(true);
+    expect(isPaseoToolsDisabledByLabels({ [PASEO_TOOLS_LABEL]: "true" })).toBe(false);
+    expect(isPaseoToolsDisabledByLabels({ [PASEO_TOOLS_LABEL]: "" })).toBe(false);
+    expect(isPaseoToolsDisabledByLabels({ [PASEO_TOOLS_LABEL]: false })).toBe(false);
+    expect(isPaseoToolsDisabledByLabels({})).toBe(false);
+    expect(isPaseoToolsDisabledByLabels(undefined)).toBe(false);
   });
 });

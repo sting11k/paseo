@@ -25,7 +25,7 @@ export {
   parseConnectionUri,
   shouldUseTlsForDefaultHostedRelay,
 } from "@getpaseo/protocol/daemon-endpoints";
-export { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+export { PARENT_AGENT_ID_LABEL, PASEO_TOOLS_LABEL } from "@getpaseo/protocol/agent-labels";
 export {
   DirectTcpHostConnectionSchema,
   type DirectTcpHostConnection,

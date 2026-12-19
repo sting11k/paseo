@@ -35,6 +35,7 @@ import {
   hasOpenAgentTab,
   isDelegatedAgent,
   isOpenAgentTabLabel,
+  isPaseoToolsDisabledByLabels,
   PARENT_AGENT_ID_LABEL,
   PARENT_SERVER_ID_LABEL,
 } from "@getpaseo/protocol/agent-labels";
@@ -2655,7 +2656,7 @@ export class AgentManager {
     else await this.deleteAgentState(resolvedAgentId);
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       config,
-      { env: options?.env },
+      { env: options?.env, labels: options?.labels },
     );
     this.requireEnabledProvider(storedConfig.provider);
     const client = await this.requireAvailableClient({
@@ -2786,7 +2787,7 @@ export class AgentManager {
     const workspaceId = resolveResumeWorkspaceId({ options, record });
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       mergedConfig,
-      { purpose, env: launchEnv },
+      { purpose, env: launchEnv, labels: (record ?? options)?.labels },
     );
     const client = this.requireClient(handle.provider);
     await this.requireProviderAvailableForSession(handle.provider, {
@@ -2890,7 +2891,7 @@ export class AgentManager {
         provider: input.provider,
         cwd: input.cwd,
       },
-      { resolveDefaultModel: false },
+      { resolveDefaultModel: false, labels: input.labels },
     );
     this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
     const { launchContext, paseoToolsDelivery } = await this.buildLaunchContext(
@@ -3377,7 +3378,7 @@ export class AgentManager {
     const previousPaseoToolPolicy = this.paseoToolPolicies.get(agentId);
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       targetConfig,
-      { env: source.launchEnv },
+      { env: source.launchEnv, labels: source.labels },
     );
 
     let targetSession: AgentSession | undefined;
@@ -3616,7 +3617,7 @@ export class AgentManager {
     } as AgentSessionConfig;
     const { storedConfig, launchConfig, paseoToolPolicy } = await this.prepareSessionConfig(
       refreshConfig,
-      { env: existing.launchEnv },
+      { env: existing.launchEnv, labels: existing.labels },
     );
     const hadPreviousPaseoToolPolicy = this.paseoToolPolicies.has(agentId);
     const previousPaseoToolPolicy = this.paseoToolPolicies.get(agentId);
@@ -4748,6 +4749,9 @@ export class AgentManager {
     const liveAgent = this.agents.get(agentId);
     if (liveAgent) {
       liveAgent.labels = applyRecordPatch(liveAgent.labels, patch);
+      if (isPaseoToolsDisabledByLabels(liveAgent.labels)) {
+        this.paseoToolPolicies.set(agentId, { enabled: false });
+      }
       this.touchUpdatedAt(liveAgent);
       await this.persistSnapshot(liveAgent);
       this.emitState(liveAgent, { persist: false });
@@ -9438,16 +9442,17 @@ export class AgentManager {
 
   private async prepareSessionConfig(
     config: AgentSessionConfig,
-    options: NormalizeConfigOptions = {},
+    options: NormalizeConfigOptions & { labels?: Record<string, string> } = {},
   ): Promise<PreparedSessionConfig> {
     const storedConfig = await this.normalizeConfig(stripInternalPaseoMcpServer(config), {
       env: options.env,
       purpose: options.purpose,
       resolveDefaultModel: options.resolveDefaultModel,
     });
-    const paseoToolPolicy = this.paseoToolsEnabled
-      ? this.resolvePaseoToolPolicy(storedConfig.provider)
-      : { enabled: false };
+    const paseoToolPolicy =
+      this.paseoToolsEnabled && !isPaseoToolsDisabledByLabels(options.labels)
+        ? this.resolvePaseoToolPolicy(storedConfig.provider)
+        : { enabled: false };
     const launchConfig = this.applyDaemonAppendSystemPrompt(storedConfig);
     return { storedConfig, launchConfig, paseoToolPolicy };
   }

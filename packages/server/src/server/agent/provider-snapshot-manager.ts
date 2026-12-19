@@ -366,7 +366,9 @@ export class ProviderSnapshotManager {
       this.refreshTimeoutMs,
     );
     this.generation = this.createGeneration(
-      this.buildRegistry(this.runtimeSettings, this.providerOverrides),
+      this.buildRegistry(this.runtimeSettings, this.providerOverrides, {
+        deferUnresolvedExtends: true,
+      }),
       this.providerOverrides,
     );
     this.providerClients = {
@@ -608,8 +610,13 @@ export class ProviderSnapshotManager {
   private warnUnknownProviderOverrides(): void {
     if (!this.pluginProvidersSettled) return;
     for (const [provider, override] of Object.entries(this.providerOverrides ?? {})) {
-      if (!override.extends && !this.generation.definitions[provider]) {
-        this.logger.warn({ provider }, "Provider override matches no registered provider");
+      if (!this.generation.definitions[provider]) {
+        this.logger.warn(
+          override.extends ? { provider, extends: override.extends } : { provider },
+          override.extends
+            ? "Derived provider extends no registered provider"
+            : "Provider override matches no registered provider",
+        );
       }
     }
   }
@@ -628,19 +635,40 @@ export class ProviderSnapshotManager {
     this.createAgentManagerState(this.generation.definitions, clients);
     this.pluginProviders.replace(registrations);
     const plugins = this.pluginProviders.definitions();
-    const retiredProviders = Object.keys(previousPlugins).filter(
-      (provider) =>
-        previousPlugins[provider] !== plugins[provider] &&
-        !this.providerOverrides?.[provider]?.extends,
-    );
-    const definitions = this.buildRegistry(this.runtimeSettings, this.providerOverrides);
+    const pluginRegistrationChanged = (provider: string): boolean => {
+      const override = this.providerOverrides?.[provider];
+      if (!override?.extends) {
+        return previousPlugins[provider] !== plugins[provider];
+      }
+      return (
+        override.extends !== "acp" &&
+        (previousPlugins[override.extends] !== undefined ||
+          plugins[override.extends] !== undefined) &&
+        previousPlugins[override.extends] !== plugins[override.extends]
+      );
+    };
+    const retiredProviders = [
+      ...new Set([
+        ...Object.keys(previousPlugins).filter(
+          (provider) =>
+            previousPlugins[provider] !== plugins[provider] &&
+            !this.providerOverrides?.[provider]?.extends,
+        ),
+        ...Object.keys(this.generation.definitions).filter(
+          (provider) =>
+            Boolean(this.providerOverrides?.[provider]?.extends) &&
+            pluginRegistrationChanged(provider),
+        ),
+      ]),
+    ];
+    const definitions = this.buildRegistry(this.runtimeSettings, this.providerOverrides, {
+      deferUnresolvedExtends: true,
+    });
     const changed = new Set<AgentProvider>();
     for (const provider of new Set([...this.generation.order, ...Object.keys(definitions)])) {
       const before = this.generation.definitions[provider];
       const after = definitions[provider];
-      const registrationChanged =
-        previousPlugins[provider] !== plugins[provider] &&
-        !this.providerOverrides?.[provider]?.extends;
+      const registrationChanged = pluginRegistrationChanged(provider);
       if (
         registrationChanged ||
         !before ||
@@ -1011,7 +1039,21 @@ export class ProviderSnapshotManager {
       baseProviderOverrides,
       mutableProviders,
     );
-    const definitions = this.buildRegistry(runtimeSettings, providerOverrides);
+    const existingDeferred = new Set(
+      Object.entries(this.providerOverrides ?? {})
+        .filter(([id, override]) => {
+          const next = providerOverrides?.[id];
+          return (
+            Boolean(override.extends) &&
+            !this.generation.definitions[id] &&
+            next?.extends === override.extends
+          );
+        })
+        .map(([id]) => id),
+    );
+    const definitions = this.buildRegistry(runtimeSettings, providerOverrides, {
+      deferUnresolvedExtends: existingDeferred,
+    });
     const changed = new Set<AgentProvider>();
     const clients = { ...this.providerClients };
     for (const provider of new Set([...this.generation.order, ...Object.keys(definitions)])) {
@@ -1133,11 +1175,13 @@ export class ProviderSnapshotManager {
   private buildRegistry(
     runtimeSettings: AgentProviderRuntimeSettingsMap | undefined,
     providerOverrides: Record<string, ProviderOverride> | undefined,
+    buildOptions?: { deferUnresolvedExtends?: boolean | ReadonlySet<string> },
   ): Record<AgentProvider, ProviderDefinition> {
     const registry = buildProviderRegistry(this.logger, {
       runtimeSettings,
       providerOverrides,
       pluginProviders: this.pluginProviders.definitions(),
+      deferUnresolvedExtends: buildOptions?.deferUnresolvedExtends,
       workspaceGitService: this.workspaceGitService,
       managedProcesses: this.managedProcesses,
       openCodeBridge: this.openCodeBridge,

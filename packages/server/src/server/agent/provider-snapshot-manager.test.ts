@@ -4223,6 +4223,87 @@ describe("plugin provider overrides and launch", () => {
       manager.destroy();
     }
   });
+
+  test("materializes, reloads, and retires derived providers extending a plugin provider", async () => {
+    const first = provider();
+    const second = provider();
+    const derivedId = "derived-plugin-seat";
+    const warnings: string[] = [];
+    const logger = pino(
+      { level: "warn" },
+      {
+        write(line: string) {
+          warnings.push(line);
+        },
+      },
+    );
+    const manager = new ProviderSnapshotManager({
+      logger,
+      providerOverrides: {
+        [derivedId]: {
+          extends: first.registration.id,
+          label: "Derived Plugin Seat",
+          hidden: true,
+          paseoTools: { enabled: false },
+        },
+      },
+    });
+    try {
+      expect(manager.hasProvider(derivedId)).toBe(false);
+
+      const loaded = manager.replacePluginProviders([first.registration]);
+      expect(manager.hasProvider(derivedId)).toBe(true);
+      expect(loaded.providerDefinitions[derivedId]).toMatchObject({
+        enabled: true,
+        derivedFromProviderId: first.registration.id,
+      });
+      const firstClient = loaded.clients[derivedId];
+      expect(firstClient).toBeDefined();
+
+      const reloaded = manager.replacePluginProviders([second.registration]);
+      expect(reloaded.retiredProviders).toContain(derivedId);
+      expect(reloaded.clients[derivedId]).toBeDefined();
+      expect(reloaded.clients[derivedId]).not.toBe(firstClient);
+
+      const unloaded = manager.replacePluginProviders([]);
+      expect(unloaded.retiredProviders).toContain(derivedId);
+      expect(manager.hasProvider(derivedId)).toBe(false);
+
+      // Unrelated mutable config updates (always replace: true from DaemonConfigStore) must not
+      // fail on an already-deferred derived plugin provider while its plugin is unloaded.
+      manager.applyMutableProviderConfig(
+        {
+          [derivedId]: {
+            extends: first.registration.id,
+            label: "Derived Plugin Seat",
+            hidden: true,
+            paseoTools: { enabled: false },
+          },
+          claude: { enabled: false },
+        },
+        { replace: true },
+      );
+      expect(manager.hasProvider(derivedId)).toBe(false);
+      // Newly adding an unknown extends still fails validation immediately.
+      expect(() =>
+        manager.applyMutableProviderConfig(
+          {
+            "brand-new-broken": {
+              extends: "nonexistent-plugin",
+              label: "Broken",
+            },
+          },
+          { replace: true },
+        ),
+      ).toThrow(/extends unknown provider 'nonexistent-plugin'/);
+
+      manager.settlePluginProviders();
+      expect(warnings.join("\n")).toContain("Derived provider extends no registered provider");
+    } finally {
+      await manager.shutdown();
+      manager.destroy();
+    }
+  });
 });
 
 test("model overrides preserve negotiated plugin capabilities and connection shutdown", async () => {

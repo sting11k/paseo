@@ -116,6 +116,7 @@ export interface RegisteredProviderDefinition extends AgentProviderDefinition {
 
 export interface BuildProviderRegistryOptions {
   pluginProviders?: Record<string, RegisteredProviderDefinition>;
+  deferUnresolvedExtends?: boolean | ReadonlySet<string>;
   runtimeSettings?: AgentProviderRuntimeSettingsMap;
   providerOverrides?: Record<string, ProviderOverride>;
   workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
@@ -867,10 +868,56 @@ function buildResolvedBuiltinProviders(
   return resolvedProviders;
 }
 
+function canDeferUnresolvedExtends(
+  deferUnresolvedExtends: BuildProviderRegistryOptions["deferUnresolvedExtends"],
+  providerId: string,
+  baseProviderId: string,
+): boolean {
+  if (BUILTIN_PROVIDER_IDS.includes(baseProviderId)) return false;
+  return (
+    deferUnresolvedExtends === true ||
+    (deferUnresolvedExtends instanceof Set && deferUnresolvedExtends.has(providerId))
+  );
+}
+
+function addPluginProviders(
+  resolvedProviders: Map<string, ResolvedProvider>,
+  providerOverrides: Record<string, ProviderOverride>,
+  runtimeSettings: AgentProviderRuntimeSettingsMap | undefined,
+  pluginProviders: Record<string, RegisteredProviderDefinition> | undefined,
+  logger: Logger,
+): void {
+  for (const [provider, definition] of Object.entries(pluginProviders ?? {})) {
+    if (resolvedProviders.has(provider)) {
+      throw new Error(`Plugin provider '${provider}' conflicts with a built-in provider`);
+    }
+    const override = providerOverrides[provider];
+    if (definition.requiresConfiguration && !override) continue;
+
+    if (override?.extends) {
+      logger.warn({ provider }, "Plugin provider shadowed by configured provider");
+      continue;
+    }
+    resolvedProviders.set(
+      provider,
+      resolveRegisteredProvider({
+        definition,
+        override,
+        runtimeSettings: runtimeSettings?.[provider],
+        createClient: definition.createClient,
+        contract: { supportsLaunchWrap: definition.supportsLaunchWrap },
+      }),
+    );
+  }
+}
+
 function addDerivedProviders(
   resolvedProviders: Map<string, ResolvedProvider>,
   providerOverrides: Record<string, ProviderOverride>,
-  options: Pick<BuildProviderRegistryOptions, "managedProcesses" | "openCodeBridge">,
+  options: Pick<
+    BuildProviderRegistryOptions,
+    "managedProcesses" | "openCodeBridge" | "pluginProviders" | "deferUnresolvedExtends"
+  >,
 ): void {
   for (const [providerId, override] of Object.entries(providerOverrides)) {
     if (resolvedProviders.has(providerId) || BUILTIN_PROVIDER_IDS.includes(providerId)) {
@@ -938,6 +985,9 @@ function addDerivedProviders(
     const baseProviderId = override.extends;
     const baseProvider = resolvedProviders.get(baseProviderId);
     if (!baseProvider) {
+      if (canDeferUnresolvedExtends(options.deferUnresolvedExtends, providerId, baseProviderId)) {
+        continue;
+      }
       throw new Error(
         `Custom provider '${providerId}' extends unknown provider '${baseProviderId}'`,
       );
@@ -948,7 +998,8 @@ function addDerivedProviders(
       toRuntimeSettings(override),
     );
     const baseDefinition = baseProvider.definition;
-    const baseFactory = getProviderClientFactory(baseProviderId);
+    const pluginBase = options.pluginProviders?.[baseProviderId];
+    const baseFactory = pluginBase ? null : getProviderClientFactory(baseProviderId);
     const providerOptions = configuredProviderOptions(override) ?? baseProvider.providerOptions;
 
     resolvedProviders.set(providerId, {
@@ -961,15 +1012,17 @@ function addDerivedProviders(
       derivedFromProviderId: baseProviderId,
       providerOptions,
       createBaseClient: (logger) =>
-        baseFactory(logger, mergedRuntimeSettings, {
-          managedProcesses: options.managedProcesses,
-          openCodeBridge: options.openCodeBridge,
-          customProvider: {
-            id: providerId,
-            label: override.label ?? providerId,
-            extends: baseProviderId,
-          },
-        }),
+        pluginBase
+          ? pluginBase.createClient(logger, mergedRuntimeSettings)
+          : baseFactory!(logger, mergedRuntimeSettings, {
+              managedProcesses: options.managedProcesses,
+              openCodeBridge: options.openCodeBridge,
+              customProvider: {
+                id: providerId,
+                label: override.label ?? providerId,
+                extends: baseProviderId,
+              },
+            }),
       contract: baseProvider.contract,
     });
   }
@@ -992,31 +1045,18 @@ export function buildProviderRegistry(
     },
     options?.isDev === true,
   );
-  for (const [provider, definition] of Object.entries(options?.pluginProviders ?? {})) {
-    if (resolvedProviders.has(provider)) {
-      throw new Error(`Plugin provider '${provider}' conflicts with a built-in provider`);
-    }
-    const override = providerOverrides[provider];
-    if (definition.requiresConfiguration && !override) continue;
-
-    if (override?.extends) {
-      logger.warn({ provider }, "Plugin provider shadowed by configured provider");
-      continue;
-    }
-    resolvedProviders.set(
-      provider,
-      resolveRegisteredProvider({
-        definition,
-        override,
-        runtimeSettings: runtimeSettings?.[provider],
-        createClient: definition.createClient,
-        contract: { supportsLaunchWrap: definition.supportsLaunchWrap },
-      }),
-    );
-  }
+  addPluginProviders(
+    resolvedProviders,
+    providerOverrides,
+    runtimeSettings,
+    options?.pluginProviders,
+    logger,
+  );
   addDerivedProviders(resolvedProviders, providerOverrides, {
     managedProcesses: options?.managedProcesses,
     openCodeBridge: options?.openCodeBridge,
+    pluginProviders: options?.pluginProviders,
+    deferUnresolvedExtends: options?.deferUnresolvedExtends,
   });
 
   return Object.fromEntries(

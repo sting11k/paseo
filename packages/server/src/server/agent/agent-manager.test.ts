@@ -48,7 +48,11 @@ import type {
 } from "../../services/change-request-source.js";
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { projectTimelineRows } from "./timeline-projection.js";
-import { getOpenAgentTabLabel, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
+import {
+  getOpenAgentTabLabel,
+  PARENT_AGENT_ID_LABEL,
+  PASEO_TOOLS_LABEL,
+} from "@getpaseo/protocol/agent-labels";
 import {
   createAgentMessageDelivery,
   createMemoryAgentMessageQueueStore,
@@ -5501,6 +5505,151 @@ test("keeps the global Paseo-tools gate outside provider policy and MCP injectio
   expect(disabledClient.lastConfig?.mcpServers).toBeUndefined();
   expect(catalogFactoryCalls).toBe(0);
   expect(disabledManager.getPaseoToolPolicy(disabledAgent.id)).toEqual({ enabled: false });
+
+  rmSync(workdir, { recursive: true, force: true });
+});
+
+test("suppresses both HTTP MCP and native Paseo tools when paseo.paseo-tools label is false across create, resume, and refresh", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+
+  class CaptureSession extends TestAgentSession {
+    override readonly provider: AgentProvider;
+
+    constructor(config: AgentSessionConfig) {
+      super(config);
+      this.provider = config.provider;
+    }
+
+    override describePersistence(): AgentPersistenceHandle {
+      return {
+        provider: this.provider,
+        sessionId: this.id,
+        metadata: { cwd: workdir },
+      };
+    }
+  }
+
+  class CaptureClient extends TestAgentClient {
+    override readonly provider: AgentProvider;
+    override readonly capabilities;
+    readonly configs: AgentSessionConfig[] = [];
+    readonly launchContexts: AgentLaunchContext[] = [];
+
+    constructor(provider: AgentProvider, nativeTools: boolean) {
+      super();
+      this.provider = provider;
+      this.capabilities = {
+        ...TEST_CAPABILITIES,
+        supportsMcpServers: true,
+        supportsNativePaseoTools: nativeTools,
+      };
+    }
+
+    override async createSession(
+      config: AgentSessionConfig,
+      launchContext?: AgentLaunchContext,
+    ): Promise<AgentSession> {
+      this.configs.push(config);
+      if (launchContext) this.launchContexts.push(launchContext);
+      return new CaptureSession(config);
+    }
+
+    override async resumeSession(
+      _handle: AgentPersistenceHandle,
+      config: AgentSessionConfig,
+      launchContext?: AgentLaunchContext,
+    ): Promise<AgentSession> {
+      this.configs.push(config);
+      if (launchContext) this.launchContexts.push(launchContext);
+      return new CaptureSession(config);
+    }
+  }
+
+  const httpClient = new CaptureClient("codex", false);
+  const nativeClient = new CaptureClient("claude", true);
+  let catalogFactoryCalls = 0;
+  const paseoTools: PaseoToolCatalog = {
+    tools: new Map(),
+    getTool: () => undefined,
+    executeTool: async () => {
+      throw new Error("No tools registered in test catalog");
+    },
+  };
+  const manager = new AgentManager({
+    clients: { codex: httpClient, claude: nativeClient },
+    registry: storage,
+    logger,
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
+    resolvePaseoToolPolicy: () => ({ enabled: true }),
+    paseoToolCatalogFactory: () => {
+      catalogFactoryCalls += 1;
+      return paseoTools;
+    },
+  });
+
+  // Control: agents without the label receive Paseo tools normally.
+  const normalHttp = await manager.createAgent(
+    { provider: "codex", cwd: workdir },
+    "00000000-0000-4000-8000-000000000120",
+    { workspaceId: undefined },
+  );
+  const normalNative = await manager.createAgent(
+    { provider: "claude", cwd: workdir },
+    "00000000-0000-4000-8000-000000000121",
+    { workspaceId: undefined },
+  );
+  expect(httpClient.configs[0]?.mcpServers?.paseo).toBeDefined();
+  expect(nativeClient.launchContexts[0]?.paseoTools).toBe(paseoTools);
+  expect(catalogFactoryCalls).toBe(1);
+  expect(manager.getAgentMcpToken(normalHttp.id)).not.toBeNull();
+  expect(manager.getPaseoToolPolicy(normalNative.id)).toEqual({ enabled: true });
+
+  // Restricted: label "paseo.paseo-tools": "false" suppresses both HTTP MCP and native Paseo tools.
+  const restrictedHttp = await manager.createAgent(
+    { provider: "codex", cwd: workdir },
+    "00000000-0000-4000-8000-000000000122",
+    { workspaceId: undefined, labels: { [PASEO_TOOLS_LABEL]: "false" } },
+  );
+  const restrictedNative = await manager.createAgent(
+    { provider: "claude", cwd: workdir },
+    "00000000-0000-4000-8000-000000000123",
+    { workspaceId: undefined, labels: { [PASEO_TOOLS_LABEL]: "false" } },
+  );
+  expect(httpClient.configs[1]?.mcpServers?.paseo).toBeUndefined();
+  expect(manager.getAgentMcpToken(restrictedHttp.id)).toBeNull();
+  expect(manager.getPaseoToolPolicy(restrictedHttp.id)).toEqual({ enabled: false });
+  expect(nativeClient.launchContexts[1]?.paseoTools).toBeUndefined();
+  expect(catalogFactoryCalls).toBe(1);
+  expect(manager.getPaseoToolPolicy(restrictedNative.id)).toEqual({ enabled: false });
+
+  // Reload preserves label suppression.
+  await manager.reloadAgentSession(restrictedHttp.id);
+  expect(httpClient.configs[2]?.mcpServers?.paseo).toBeUndefined();
+  expect(manager.getPaseoToolPolicy(restrictedHttp.id)).toEqual({ enabled: false });
+
+  // Resume from persisted storage preserves label suppression.
+  const record = await storage.get(restrictedHttp.id);
+  expect(record?.persistence).toBeTruthy();
+  const restartedManager = new AgentManager({
+    clients: { codex: httpClient, claude: nativeClient },
+    registry: storage,
+    logger,
+    mcpBaseUrl: "http://127.0.0.1:6767/_internal/mcp/agents",
+    resolvePaseoToolPolicy: () => ({ enabled: true }),
+    paseoToolCatalogFactory: () => {
+      catalogFactoryCalls += 1;
+      return paseoTools;
+    },
+  });
+  await restartedManager.resumeAgentFromPersistence(
+    record!.persistence!,
+    undefined,
+    restrictedHttp.id,
+  );
+  expect(httpClient.configs[3]?.mcpServers?.paseo).toBeUndefined();
+  expect(restartedManager.getAgentMcpToken(restrictedHttp.id)).toBeNull();
+  expect(restartedManager.getPaseoToolPolicy(restrictedHttp.id)).toEqual({ enabled: false });
 
   rmSync(workdir, { recursive: true, force: true });
 });

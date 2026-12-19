@@ -1,6 +1,7 @@
 import type { AgentAddress } from "./addresses.js";
 export const PARENT_SERVER_ID_LABEL = "paseo.parent-server-id";
 export const PARENT_AGENT_ID_LABEL = "paseo.parent-agent-id";
+export const PASEO_TOOLS_LABEL = "paseo.paseo-tools";
 const OPEN_AGENT_TAB_LABEL_PREFIX = "paseo.open-agent-tab.";
 
 export function getOpenAgentTabLabel(clientId: string): string {
@@ -50,4 +51,11 @@ export function getParentAddressFromLabels(
 }
 export function parentAddressLabels(parent: AgentAddress): Record<string, string> {
   return { [PARENT_AGENT_ID_LABEL]: parent.agentId, [PARENT_SERVER_ID_LABEL]: parent.serverId };
+}
+
+export function isPaseoToolsDisabledByLabels(
+  labels: Record<string, unknown> | null | undefined,
+): boolean {
+  const value = labels?.[PASEO_TOOLS_LABEL];
+  return typeof value === "string" && value.trim().toLowerCase() === "false";
 }

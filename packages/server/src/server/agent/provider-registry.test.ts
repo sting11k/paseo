@@ -1823,4 +1823,74 @@ describe("fetchCatalog", () => {
       },
     ]);
   });
+
+  test("supports derived providers extending a registered plugin provider", async () => {
+    const receivedSettings: Array<Record<string, unknown> | undefined> = [];
+    const registry = buildProviderRegistry(logger, {
+      pluginProviders: {
+        antigravity: {
+          id: "antigravity",
+          label: "Antigravity",
+          description: "Antigravity CLI",
+          iconSvg: "<svg>agy</svg>",
+          defaultModeId: "full-access",
+          modes: [],
+          supportsLaunchWrap: true,
+          createClient: (_logger, settings) => {
+            receivedSettings.push(settings as Record<string, unknown> | undefined);
+            return {
+              provider: "antigravity",
+              capabilities: { supportsMcpServers: true },
+              createSession: vi.fn(),
+              resumeSession: vi.fn(),
+              fetchCatalog: vi.fn(async () => ({
+                models: [{ provider: "antigravity", id: "gemini-4", label: "Gemini 4" }],
+                modes: [{ id: "full-access", label: "Full access", isUnattended: true }],
+              })),
+              isAvailable: vi.fn(async () => true),
+            } satisfies Partial<AgentClient> as AgentClient;
+          },
+        },
+      },
+      providerOverrides: {
+        antigravity: {
+          env: { BASE_KEY: "1" },
+        },
+        "antigravity-supervisor": {
+          extends: "antigravity",
+          label: "[Antigravity/Laneworks] Supervisor",
+          env: { ROLE_KEY: "sup" },
+          paseoTools: { enabled: false },
+        },
+      },
+    });
+
+    const derived = registry["antigravity-supervisor"];
+    expect(derived).toBeDefined();
+    expect(derived.label).toBe("[Antigravity/Laneworks] Supervisor");
+    expect(derived.derivedFromProviderId).toBe("antigravity");
+    expect(derived.iconSvg).toBe("<svg>agy</svg>");
+    expect(derived.supportsLaunchWrap).toBe(true);
+    expect(receivedSettings.at(-1)).toMatchObject({
+      env: { BASE_KEY: "1", ROLE_KEY: "sup" },
+    });
+    const catalog = await derived.fetchCatalog({ cwd: "/tmp/agy", force: false });
+    expect(catalog.models).toEqual([
+      expect.objectContaining({ provider: "antigravity-supervisor", id: "gemini-4" }),
+    ]);
+  });
+
+  test("defers unresolved non-builtin extends when deferUnresolvedExtends is enabled", () => {
+    const registry = buildProviderRegistry(logger, {
+      deferUnresolvedExtends: true,
+      providerOverrides: {
+        "antigravity-supervisor": {
+          extends: "antigravity",
+          label: "Antigravity Supervisor",
+        },
+      },
+    });
+    expect(registry["antigravity-supervisor"]).toBeUndefined();
+    expect(registry.claude).toBeDefined();
+  });
 });

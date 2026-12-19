@@ -480,6 +480,22 @@ describe("provider overrides (new format)", () => {
     expect(result.success).toBe(false);
   });
 
+  test("extends bundled plugin provider (antigravity) → valid", () => {
+    const result = PersistedConfigSchema.safeParse({
+      agents: {
+        providers: {
+          "antigravity-supervisor": {
+            extends: "antigravity",
+            label: "Antigravity Supervisor",
+            paseoTools: { enabled: false },
+          },
+        },
+      },
+    });
+
+    expect(result.success).toBe(true);
+  });
+
   test("extends unknown provider → error", () => {
     const result = PersistedConfigSchema.safeParse({
       agents: {

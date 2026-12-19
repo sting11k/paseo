@@ -70,13 +70,25 @@ export const ProviderOverrideSchema = z.object({
 });
 
 const BUILTIN_PROVIDER_IDS = ["claude", "codex", "copilot", "opencode", "pi", "omp"] as const;
+const BUNDLED_PLUGIN_PROVIDER_IDS = [
+  "antigravity",
+  "fx",
+  "goose",
+  "hermes",
+  "hoplite",
+  "muse",
+] as const;
 const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9-]*$/;
 
 export const ProviderOverridesSchema = z
   .record(z.string(), ProviderOverrideSchema)
   .superRefine((providers, ctx) => {
     const builtinProviderIdSet = new Set<string>(BUILTIN_PROVIDER_IDS);
-    const validExtendsValues = new Set<string>([...BUILTIN_PROVIDER_IDS, "acp"]);
+    const validExtendsValues = new Set<string>([
+      ...BUILTIN_PROVIDER_IDS,
+      ...BUNDLED_PLUGIN_PROVIDER_IDS,
+      "acp",
+    ]);
 
     for (const [providerId, provider] of Object.entries(providers)) {
       if (!PROVIDER_ID_PATTERN.test(providerId)) {

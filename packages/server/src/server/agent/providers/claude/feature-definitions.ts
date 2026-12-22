@@ -3,6 +3,10 @@ import {
   claudeManifestModelSupportsFastMode,
   claudeManifestModelSupportsUltracode,
 } from "./model-manifest.js";
+import {
+  claudeDiscoveredModelSupportsFastMode,
+  claudeDiscoveredModelSupportsUltracode,
+} from "./models.js";
 
 export const CLAUDE_FAST_MODE_CONTROL: AgentOptionToggleControl = {
   type: "toggle",
@@ -22,7 +26,15 @@ const CLAUDE_ULTRACODE_CONTROL: AgentOptionToggleControl = {
 };
 
 export function claudeModelSupportsFastMode(modelId: string | null | undefined): boolean {
-  return claudeManifestModelSupportsFastMode(modelId);
+  return (
+    claudeManifestModelSupportsFastMode(modelId) || claudeDiscoveredModelSupportsFastMode(modelId)
+  );
+}
+
+export function claudeModelSupportsUltracode(modelId: string | null | undefined): boolean {
+  return (
+    claudeManifestModelSupportsUltracode(modelId) || claudeDiscoveredModelSupportsUltracode(modelId)
+  );
 }
 
 export function buildClaudeControls(
@@ -31,7 +43,7 @@ export function buildClaudeControls(
 ): AgentOptionControl[] {
   return [
     ...(claudeModelSupportsFastMode(modelId) ? [{ ...CLAUDE_FAST_MODE_CONTROL }] : []),
-    ...(independentUltracode && claudeManifestModelSupportsUltracode(modelId)
+    ...(independentUltracode && claudeModelSupportsUltracode(modelId)
       ? [{ ...CLAUDE_ULTRACODE_CONTROL }]
       : []),
   ];

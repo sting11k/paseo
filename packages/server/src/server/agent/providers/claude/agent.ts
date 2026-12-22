@@ -55,7 +55,6 @@ import {
   CLAUDE_DISABLED_THINKING_OPTION_ID,
   CLAUDE_MCP_SERVERS_VIA_INITIALIZE_MIN_VERSION,
   CLAUDE_ULTRACODE_THINKING_OPTION_ID,
-  claudeManifestModelSupportsUltracode,
   parseClaudeCodeVersion,
   resolveClaudeDisabledThinkingForModel,
   supportsClaudeMcpServersViaInitialize,
@@ -79,7 +78,11 @@ import { foldSubagentObservations, type SubagentObservation } from "./subagents/
 import { observeReplayWorkflows } from "./subagents/workflow-replay-source.js";
 import { limitAgentTimelineItemContent } from "../../agent-timeline-content.js";
 import { readClaudeWorkflowResultFile } from "./subagents/workflow-output.js";
-import { buildClaudeControls, claudeModelSupportsFastMode } from "./feature-definitions.js";
+import {
+  buildClaudeControls,
+  claudeModelSupportsFastMode,
+  claudeModelSupportsUltracode,
+} from "./feature-definitions.js";
 import {
   buildBinaryDiagnosticRows,
   buildCommandResolutionDiagnosticRows,
@@ -2032,10 +2035,11 @@ export class ClaudeAgentClient implements AgentClient {
     }
     this.version = Promise.resolve(claudeCodeVersion);
     const env = this.buildProviderEnv();
+    let advertisedModels: Awaited<ReturnType<typeof discoverClaudeModels>> = [];
     let discoveredModelIds = new Set<string>();
     let incomplete = false;
     try {
-      const advertisedModels = await runProviderRefreshActivity(context, "models", () =>
+      advertisedModels = await runProviderRefreshActivity(context, "models", () =>
         this.discoverModels({
           resolveBinary: this.resolveBinary,
           runtimeSettings: this.runtimeSettings,
@@ -2062,6 +2066,7 @@ export class ClaudeAgentClient implements AgentClient {
         claudeConfigDir(env),
         claudeCodeVersion,
         discoveredModelIds,
+        advertisedModels,
       ),
     );
     return {
@@ -3430,7 +3435,7 @@ class ClaudeAgentSession implements AgentSession {
       // The SDK treats null as Off, so a running process cannot restore inherited settings.
       throw new Error("Close the agent to reset Ultracode to Claude's default");
     }
-    if (value === true && !claudeManifestModelSupportsUltracode(this.config.model)) {
+    if (value === true && !claudeModelSupportsUltracode(this.config.model)) {
       throw new Error(
         `Claude Ultracode is not available for model '${this.config.model ?? "default"}'`,
       );
@@ -4827,7 +4832,7 @@ class ClaudeAgentSession implements AgentSession {
     }
     if (ultracode === undefined) return undefined;
     if (this.config.thinkingOptionId === CLAUDE_ULTRACODE_THINKING_OPTION_ID) return ultracode;
-    return ultracode && claudeManifestModelSupportsUltracode(this.config.model);
+    return ultracode && claudeModelSupportsUltracode(this.config.model);
   }
 
   private resolveFastModeSetting(): boolean | null {

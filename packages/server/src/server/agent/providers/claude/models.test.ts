@@ -15,11 +15,13 @@ import {
 } from "./model-manifest.js";
 import { discoverClaudeModels } from "./model-discovery.js";
 import type { ModelInfo } from "@anthropic-ai/claude-agent-sdk";
+import { buildClaudeControls, claudeModelSupportsFastMode, claudeModelSupportsUltracode } from "./feature-definitions.js";
 import {
   findClaudeModel,
   getClaudeContextWindowMaxTokens,
   getClaudeModels,
   normalizeClaudeRuntimeModelId,
+  resetDiscoveredClaudeModelCapabilitiesForTest,
 } from "./models.js";
 
 describe("getClaudeContextWindowMaxTokens", () => {
@@ -1309,5 +1311,129 @@ describe("Claude model discovery process", () => {
       expect(child.signals).toEqual(["SIGTERM"]);
       expect(state.closed).toBe(true);
     });
+  });
+});
+
+describe("Dynamic unmanifested Claude model discovery", () => {
+  afterEach(() => {
+    resetDiscoveredClaudeModelCapabilitiesForTest();
+  });
+
+  it("exposes brand-new CLI models not yet in CLAUDE_MODEL_MANIFEST and promotes default", async () => {
+    const configDir = await createClaudeConfigDir({});
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      resolveVersion: async () => "2.1.400",
+      runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
+      discoverModels: async () => [
+        {
+          value: "default",
+          resolvedModel: "claude-opus-5-7",
+          displayName: "Default (recommended)",
+          description: "Opus 5.7 · Latest flagship",
+          supportsEffort: true,
+          supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+          supportsFastMode: true,
+        },
+        {
+          value: "opus",
+          resolvedModel: "claude-opus-5-7",
+          displayName: "Opus",
+          description: "Opus 5.7",
+        },
+        {
+          value: "sonnet",
+          resolvedModel: "claude-sonnet-5-7",
+          displayName: "Sonnet 5.7",
+          description: "Sonnet 5.7 · Everyday tasks",
+          supportsEffort: true,
+          supportedEffortLevels: ["low", "medium", "high", "max"],
+          supportsFastMode: false,
+        },
+        {
+          value: "haiku",
+          displayName: "Haiku",
+          description: "Bare alias without resolvedModel should be skipped",
+        },
+      ],
+    });
+
+    const { models } = await client.fetchCatalog({
+      scope: "workspace",
+      cwd: configDir,
+      force: false,
+    });
+
+    expect(models[0]).toMatchObject({
+      provider: "claude",
+      id: "claude-opus-5-7",
+      label: "Opus 5.7",
+      description: "Opus 5.7 · Latest flagship",
+      isDefault: true,
+      contextWindowMaxTokens: 1_000_000,
+      defaultThinkingOptionId: "medium",
+    });
+    expect(models[0]?.thinkingOptions?.map((option) => option.id)).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    expect(models.filter((model) => model.id === "claude-opus-5-7")).toHaveLength(1);
+    expect(models.find((model) => model.id === "claude-opus-5-6")?.isDefault).toBeUndefined();
+
+    expect(models[1]).toMatchObject({
+      provider: "claude",
+      id: "claude-sonnet-5-7",
+      label: "Sonnet 5.7",
+      contextWindowMaxTokens: 1_000_000,
+      defaultThinkingOptionId: "high",
+    });
+    expect(models[1]?.isDefault).toBeUndefined();
+    expect(models.some((model) => model.id === "haiku")).toBe(false);
+
+    expect(getClaudeContextWindowMaxTokens("claude-opus-5-7")).toBe(1_000_000);
+    expect(claudeModelSupportsFastMode("claude-opus-5-7")).toBe(true);
+    expect(claudeModelSupportsUltracode("claude-opus-5-7")).toBe(true);
+    expect(claudeModelSupportsFastMode("claude-sonnet-5-7")).toBe(false);
+    expect(claudeModelSupportsUltracode("claude-sonnet-5-7")).toBe(false);
+    expect(buildClaudeControls("claude-opus-5-7", true).map((c) => c.key)).toEqual([
+      "fast_mode",
+      "ultracode",
+    ]);
+  });
+
+  it("keeps manifest default when discovered unmanifested model is not the default alias", async () => {
+    const configDir = await createClaudeConfigDir({});
+    const client = new ClaudeAgentClient({
+      logger: createTestLogger(),
+      resolveVersion: async () => "2.1.400",
+      runtimeSettings: { env: { CLAUDE_CONFIG_DIR: configDir } },
+      discoverModels: async () => [
+        {
+          value: "claude-haiku-5-6",
+          displayName: "Haiku 5.6",
+          description: "Fastest",
+          supportsEffort: false,
+        },
+      ],
+    });
+
+    const { models } = await client.fetchCatalog({
+      scope: "workspace",
+      cwd: configDir,
+      force: false,
+    });
+
+    const haiku56 = models.find((model) => model.id === "claude-haiku-5-6");
+    expect(haiku56).toMatchObject({
+      id: "claude-haiku-5-6",
+      label: "Haiku 5.6",
+      contextWindowMaxTokens: 1_000_000,
+    });
+    expect(haiku56?.thinkingOptions).toBeUndefined();
+    expect(haiku56?.isDefault).toBeUndefined();
+    expect(models.find((model) => model.isDefault)?.id).toBe("claude-opus-5-6");
   });
 });

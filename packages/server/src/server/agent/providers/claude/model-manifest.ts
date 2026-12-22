@@ -1,6 +1,18 @@
 import type { AgentModelDefinition, AgentSelectOption } from "../../agent-sdk-types.js";
 
-type ClaudeEffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
+export type ClaudeEffortLevel = "low" | "medium" | "high" | "xhigh" | "max";
+
+const CLAUDE_EFFORT_LEVEL_SET: ReadonlySet<string> = new Set<ClaudeEffortLevel>([
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+]);
+
+export function isClaudeEffortLevel(value: string): value is ClaudeEffortLevel {
+  return CLAUDE_EFFORT_LEVEL_SET.has(value);
+}
 
 interface ClaudeModelManifestEntry {
   id: string;
@@ -261,7 +273,7 @@ function getDefaultThinkingOptionId(model: ClaudeModelManifestEntry): ClaudeEffo
   return model.defaultThinkingOptionId ?? CLAUDE_DEFAULT_THINKING_OPTION_ID;
 }
 
-function buildThinkingOptions(
+export function buildClaudeThinkingOptions(
   effortLevels: readonly ClaudeEffortLevel[] | undefined,
   supportsThinkingDisabled: boolean,
   defaultThinkingOptionId: ClaudeEffortLevel,
@@ -307,7 +319,7 @@ export function getClaudeManifestModels(
 
   const definitions: AgentModelDefinition[] = [];
   for (const model of availableModels) {
-    const thinkingOptions = buildThinkingOptions(
+    const thinkingOptions = buildClaudeThinkingOptions(
       model.effortLevels,
       model.supportsThinkingDisabled === true,
       getDefaultThinkingOptionId(model),

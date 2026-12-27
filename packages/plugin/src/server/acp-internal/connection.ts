@@ -2902,13 +2902,24 @@ class AcpRuntime {
 
   private recordTurnUsage(
     turnId: string,
-    usage: { inputTokens?: number; outputTokens?: number; cachedReadTokens?: number | null },
+    usage: {
+      inputTokens?: number;
+      outputTokens?: number;
+      cachedReadTokens?: number | null;
+      cachedWriteTokens?: number | null;
+    },
   ): void {
     this.lastUsage = {
       ...this.lastUsage,
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,
       cachedInputTokens: usage.cachedReadTokens ?? undefined,
+      cacheCreationInputTokens:
+        typeof usage.cachedWriteTokens === "number" &&
+        Number.isFinite(usage.cachedWriteTokens) &&
+        usage.cachedWriteTokens > 0
+          ? usage.cachedWriteTokens
+          : undefined,
     };
     this.emit({
       type: "session.usage",

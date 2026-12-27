@@ -19,7 +19,11 @@ import type { OwnedSubscription } from "./connection/index.js";
 export type { OwnedSubscription, SubscriptionObserver } from "./connection/index.js";
 import type { DaemonClientConfig } from "./daemon-client.js";
 export type { FrameCodec } from "@getpaseo/protocol/frame-transport";
-import type { AgentPermissionResponse, JsonValue } from "@getpaseo/protocol/agent-types";
+import type {
+  AgentPermissionResponse,
+  AgentProviderNotice,
+  JsonValue,
+} from "@getpaseo/protocol/agent-types";
 import type {
   ActiveTurnBehavior,
   AgentSnapshotPayload,
@@ -42,6 +46,7 @@ import type {
   MutableDaemonConfigPatch,
   ProviderDiagnosticResponseMessage,
   ProviderUsageListResponseMessage,
+  UsageReportEntry,
   ProjectPlacementPayload,
   WorkspaceProjectDescriptorPayload,
   RefreshProvidersSnapshotResponseMessage,
@@ -560,6 +565,14 @@ export interface PaseoAgentHandle {
    * provider has applied the patch; a provider that cannot apply a key live rejects it.
    */
   setOptions(patch: Record<string, unknown>): Promise<void>;
+  /**
+   * Changes the agent's thinking level; `null` resets to the model default where the provider
+   * supports clearing thinking configuration (providers that do not support clearing reject `null`).
+   */
+  setThinking(
+    thinkingOptionId: string | null,
+    options?: { expectedProvider?: PaseoAgentProvider },
+  ): Promise<AgentProviderNotice | null>;
   /** Top-level keys replace; `null` removes the key. Needs a host with `entityMetadata`. */
   setMetadata(patch: Record<string, JsonValue>): Promise<void>;
   /** Sends a prompt and resolves when that turn finishes or needs attention. */
@@ -626,6 +639,16 @@ export type PaseoProviderUsageResult = ProviderUsageListResponseMessage["payload
 export interface PaseoProviderUsageOptions {
   requestId?: string;
 }
+export interface PaseoProviderUsageReportsOptions {
+  agentId?: string;
+  requestId?: string;
+  forceRefresh?: boolean;
+  reportIds?: string[];
+}
+export interface PaseoProviderUsageReportsResult {
+  requestId: string;
+  reports: UsageReportEntry[];
+}
 
 export interface PaseoProviderListOptions {
   cwd?: string;
@@ -674,6 +697,9 @@ export interface PaseoProviderActions {
     options?: { requestId?: string },
   ): Promise<PaseoProviderDiagnosticResult>;
   listUsage(options?: PaseoProviderUsageOptions): Promise<PaseoProviderUsageResult>;
+  listUsageReports(
+    options?: PaseoProviderUsageReportsOptions,
+  ): Promise<PaseoProviderUsageReportsResult>;
   subscribe(handler: (update: PaseoProviderSnapshotUpdate) => void): () => void;
 }
 
@@ -1008,6 +1034,7 @@ export function createPaseoApi(
       refresh: (options) => daemonClient.refreshProvidersSnapshot(options),
       diagnostic: (provider, options) => daemonClient.getProviderDiagnostic(provider, options),
       listUsage: (options) => listProviderUsage(daemonClient, options),
+      listUsageReports: (options) => listProviderUsageReports(daemonClient, options),
       subscribe: (handler) => {
         return subscribeEvent("providers_snapshot_update", (message) => {
           if (message.type === "providers_snapshot_update") handler(message.payload);
@@ -1339,6 +1366,8 @@ function createAgentHandleFactory(
       setOptions: async (patch) => {
         await daemonClient.setAgentOptions(id, patch);
       },
+      setThinking: (thinkingOptionId, options) =>
+        daemonClient.setAgentThinkingOption(id, thinkingOptionId, options),
       setMetadata: async (patch) => {
         const metadata = await daemonClient.setAgentMetadata(id, patch);
         if (current) current = { ...current, metadata };
@@ -1475,6 +1504,14 @@ function listProviderUsage(
     return Promise.reject(new Error("Update the host to list provider usage."));
   }
   return daemonClient.listProviderUsage(options);
+}
+
+function listProviderUsageReports(
+  daemonClient: DaemonClient,
+  options?: PaseoProviderUsageReportsOptions,
+): Promise<PaseoProviderUsageReportsResult> {
+  daemonClient.ensureConnected();
+  return daemonClient.listUsageReports(options);
 }
 
 async function waitForProvidersReady(

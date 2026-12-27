@@ -1878,6 +1878,35 @@ test("agent config requires provider/model syntax", async () => {
   await client.close();
 });
 
+test("agent handles delegate setThinking through the existing thinking RPC", async () => {
+  const { client, ws } = await connectClient();
+  const agent = client.agents.ref("agent_think");
+
+  const promise = agent.setThinking("high");
+  const request = parseSentSessionMessage(ws.sent.at(-1));
+  expect(request).toMatchObject({
+    type: "set_agent_thinking_request",
+    agentId: "agent_think",
+    thinkingOptionId: "high",
+  });
+
+  ws.message(
+    sessionMessage({
+      type: "set_agent_thinking_response",
+      payload: {
+        requestId: request.requestId,
+        agentId: "agent_think",
+        accepted: true,
+        error: null,
+        notice: { type: "info", message: "Thinking updated" },
+      },
+    }),
+  );
+
+  await expect(promise).resolves.toEqual({ type: "info", message: "Thinking updated" });
+  await client.close();
+});
+
 test("canceled timeline handles and captured state are collectible while their API stays alive", async () => {
   const source = `
     import assert from "node:assert/strict";
@@ -2535,5 +2564,41 @@ test("agent queue asks for a host update when the daemon lacks agentMessageQueue
   await expect(handle.queue.withdraw("msg-1")).rejects.toThrow("Update the host");
   await expect(handle.queue.promote("msg-1", "steer")).rejects.toThrow("Update the host");
   expect(() => handle.queue.subscribe(() => {})).toThrow("Update the host");
+  await client.close();
+});
+
+test("providers.listUsageReports exposes multi-account usage reports on PaseoApi", async () => {
+  const { client, ws } = await connectClient({ usageSources: true });
+  const promise = client.providers.listUsageReports();
+  const req = parseSentSessionMessage(ws.sent.at(-1));
+  expect(req).toMatchObject({ type: "usage.list_reports.request" });
+  ws.message(
+    sessionMessage({
+      type: "usage.list_reports.update",
+      payload: {
+        requestId: req.requestId,
+        report: {
+          id: "claude:work",
+          account: { label: "work" },
+          fetchedAt: "2026-12-27T00:00:00.000Z",
+          sourceId: "claude",
+          sourceLabel: "Claude",
+          report: {
+            status: "available",
+            windows: [{ id: "5h", label: "5-hour", usedPct: 99 }],
+          },
+        },
+      },
+    }),
+  );
+  ws.message(
+    sessionMessage({
+      type: "usage.list_reports.response",
+      payload: { requestId: req.requestId, error: null },
+    }),
+  );
+  const result = await promise;
+  expect(result.reports).toHaveLength(1);
+  expect(result.reports[0]).toMatchObject({ id: "claude:work", sourceId: "claude" });
   await client.close();
 });

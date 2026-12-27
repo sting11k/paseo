@@ -186,6 +186,9 @@ function isTurnSettled(child: ChildState): boolean {
 
 class AntigravitySubagentObserver implements AcpSessionObserver {
   private readonly rootOwner: TranscriptOwnerState;
+  private readonly rootCheckpointReader: JsonlFileReader;
+  private readonly emittedCheckpoints = new Set<string>();
+  private checkpointFallbackIndex = 0;
   private readonly children = new Map<string, ChildState>();
   private readonly childrenByParent = new Map<string, ChildState[]>();
   private readonly acpInvocations = new Map<string, AcpInvokeInvocation>();
@@ -212,6 +215,11 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       fallbackStepIndex: 0,
       depth: 0,
     };
+    this.rootCheckpointReader = new JsonlFileReader(rootTranscriptPath);
+    if (context.history === "skip") {
+      // Seed emittedCheckpoints from existing transcript lines so truncation/re-append never replays them.
+      this.flushRootCheckpoints(false);
+    }
     // Seeding failures must not block the parent session from opening; live polling continues.
     this.baseline =
       context.history === "skip"
@@ -221,6 +229,9 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
 
   onToolCall(toolCall: AcpToolCallSnapshot): void {
     if (this.closed) return;
+    if (!this.inReplay) {
+      this.flushRootCheckpoints(true);
+    }
     if (toolCall.name === "invoke_subagent") {
       this.recordInvokeSubagent(toolCall, toolCall.name);
       return;
@@ -240,6 +251,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
 
   onTurnEnd(outcome: { turnId: string; state: "completed" | "failed" | "canceled" }): void {
     if (this.closed) return;
+    this.flushRootCheckpoints(true);
     for (const invocation of this.acpInvocations.values()) {
       if (invocation.status !== "running") continue;
       invocation.status = outcome.state;
@@ -254,6 +266,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
     if (this.closed) return;
     if (this.inReplay) {
       this.inReplay = false;
+      this.flushRootCheckpoints(true);
       await this.enqueue(async () => {
         this.suppressTranscriptWakes = true;
         try {
@@ -529,6 +542,7 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
   }
 
   private async pollAll(finalizeReplay: boolean): Promise<void> {
+    this.flushRootCheckpoints(true);
     let progressed = true;
     while (progressed && !this.closed) {
       progressed = await this.pollOwnersOnce();
@@ -565,6 +579,43 @@ class AntigravitySubagentObserver implements AcpSessionObserver {
       if (this.closed || !this.isOpenOwner(owner.id)) return;
       const step = parseRawStep(line);
       if (step) await this.processStep(owner, step, { emit: true });
+    }
+  }
+
+  private flushRootCheckpoints(emit: boolean): void {
+    if (this.closed) return;
+    const lines = this.rootCheckpointReader.readNewLinesSync();
+    for (const line of lines) {
+      const step = parseRawStep(line);
+      if (!step) continue;
+      const stepIndex =
+        typeof step.step_index === "number" && Number.isFinite(step.step_index)
+          ? step.step_index
+          : undefined;
+      if (stepIndex !== undefined) {
+        this.checkpointFallbackIndex = Math.max(this.checkpointFallbackIndex, stepIndex + 1);
+      }
+      if (step.type !== "CHECKPOINT" || step.status !== "DONE") continue;
+      const trimmedTimestamp = typeof step.created_at === "string" ? step.created_at.trim() : "";
+      const timestamp = trimmedTimestamp || undefined;
+      let id: string;
+      if (stepIndex !== undefined) {
+        id = `checkpoint:${stepIndex}`;
+      } else if (timestamp) {
+        id = `checkpoint:at:${timestamp}`;
+      } else {
+        id = `checkpoint:${this.checkpointFallbackIndex}`;
+        this.checkpointFallbackIndex += 1;
+      }
+      if (this.emittedCheckpoints.has(id)) continue;
+      this.emittedCheckpoints.add(id);
+      if (!emit) continue;
+      this.emitEvent({
+        type: "timeline.item",
+        sessionId: this.context.sessionId,
+        item: { type: "compaction", id, status: "completed" },
+        ...(timestamp ? { timestamp } : {}),
+      });
     }
   }
 

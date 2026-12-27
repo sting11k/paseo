@@ -778,6 +778,12 @@ export function mapACPUsage(usage: Usage | null | undefined): AgentUsage | undef
     inputTokens: usage.inputTokens ?? undefined,
     outputTokens: usage.outputTokens ?? undefined,
     cachedInputTokens: usage.cachedReadTokens ?? undefined,
+    cacheCreationInputTokens:
+      typeof usage.cachedWriteTokens === "number" &&
+      Number.isFinite(usage.cachedWriteTokens) &&
+      usage.cachedWriteTokens > 0
+        ? usage.cachedWriteTokens
+        : undefined,
   };
 }
 

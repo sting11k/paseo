@@ -5429,7 +5429,7 @@ describe("Codex app-server provider", () => {
         },
       }),
     ).toEqual({
-      inputTokens: 30000,
+      inputTokens: 25000,
       cachedInputTokens: 5000,
       outputTokens: 15000,
       contextWindowMaxTokens: 200000,
@@ -5449,7 +5449,7 @@ describe("Codex app-server provider", () => {
         },
       }),
     ).toEqual({
-      inputTokens: 30000,
+      inputTokens: 25000,
       cachedInputTokens: 5000,
       outputTokens: 15000,
       contextWindowMaxTokens: 200000,
@@ -5467,7 +5467,7 @@ describe("Codex app-server provider", () => {
         },
       }),
     ).toEqual({
-      inputTokens: 30000,
+      inputTokens: 25000,
       cachedInputTokens: 5000,
       outputTokens: 15000,
     });
@@ -5487,9 +5487,33 @@ describe("Codex app-server provider", () => {
         },
       }),
     ).toEqual({
-      inputTokens: 30000,
+      inputTokens: 25000,
       cachedInputTokens: 5000,
       outputTokens: 15000,
+    });
+  });
+
+  test("computes whole-turn uncached delta from cumulative totals while preserving last context window fill", () => {
+    expect(
+      toAgentUsage(
+        {
+          model_context_window: 200000,
+          total: { inputTokens: 120000, cachedInputTokens: 90000, outputTokens: 8000 },
+          last: {
+            totalTokens: 42000,
+            inputTokens: 40000,
+            cachedInputTokens: 35000,
+            outputTokens: 2000,
+          },
+        },
+        { inputTokens: 20000, cachedInputTokens: 10000, outputTokens: 1000 },
+      ),
+    ).toEqual({
+      inputTokens: 20000,
+      cachedInputTokens: 80000,
+      outputTokens: 7000,
+      contextWindowMaxTokens: 200000,
+      contextWindowUsedTokens: 42000,
     });
   });
 
@@ -10400,7 +10424,7 @@ describe("Codex app-server provider", () => {
       provider: "codex",
       turnId: "test-turn",
       usage: {
-        inputTokens: 30000,
+        inputTokens: 25000,
         cachedInputTokens: 5000,
         outputTokens: 15000,
         contextWindowMaxTokens: 200000,
@@ -10412,7 +10436,7 @@ describe("Codex app-server provider", () => {
       provider: "codex",
       turnId: "test-turn",
       usage: {
-        inputTokens: 30000,
+        inputTokens: 25000,
         cachedInputTokens: 5000,
         outputTokens: 15000,
         contextWindowMaxTokens: 200000,

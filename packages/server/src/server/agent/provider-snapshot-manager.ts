@@ -1674,6 +1674,7 @@ export class ProviderSnapshotManager {
           provider,
           status: initialProviderStatus(definition),
           enabled: definition.enabled,
+          ...(definition.hidden ? { hidden: true } : {}),
           ...(definition.enabled && definition.configurationError
             ? { error: definition.configurationError }
             : {}),
@@ -1700,6 +1701,7 @@ export class ProviderSnapshotManager {
     const definition = this.generation.definitions[record.entry.provider];
     const label = definition?.label ?? record.entry.label;
     const description = definition?.description ?? record.entry.description;
+    const hidden = definition ? definition.hidden || undefined : record.entry.hidden;
     const port = definition?.instancePort;
     const instanceSettings = port ? this.instanceSettings.get(port) : undefined;
     // A disabled provider offers nothing to run.
@@ -1709,26 +1711,50 @@ export class ProviderSnapshotManager {
       entry.signInCommand === signInCommand &&
       isDeepStrictEqual(entry.shownModels, shownModels) &&
       entry.label === label &&
-      entry.description === description;
+      entry.description === description &&
+      entry.hidden === hidden;
     if (matchesPublished(record.entry)) return record;
     const cached = this.shownModelRecords.get(record);
     if (cached && matchesPublished(cached.entry)) return cached;
+    const published = this.buildPublishedRecord(record.entry, {
+      label,
+      description,
+      hidden,
+      shownModels,
+      instanceSettings,
+      signInCommand,
+    });
+    this.shownModelRecords.set(record, published);
+    return published;
+  }
+
+  private buildPublishedRecord(
+    baseEntry: ProviderSnapshotEntry,
+    overrides: {
+      label: string | undefined;
+      description: string | undefined;
+      hidden: boolean | undefined;
+      shownModels: readonly string[] | undefined;
+      instanceSettings: ProviderSnapshotEntry["instanceSettings"];
+      signInCommand: string | undefined;
+    },
+  ): ProviderSnapshotRecord {
     const {
       shownModels: _shownModels,
       instanceSettings: _instanceSettings,
       signInCommand: _signInCommand,
+      hidden: _hidden,
       ...entry
-    } = record.entry;
-    const published = identifyEntry({
+    } = baseEntry;
+    return identifyEntry({
       ...entry,
-      ...(label !== undefined ? { label } : {}),
-      ...(description !== undefined ? { description } : {}),
-      ...(shownModels ? { shownModels: [...shownModels] } : {}),
-      ...(instanceSettings ? { instanceSettings } : {}),
-      ...(signInCommand ? { signInCommand } : {}),
+      ...(overrides.label !== undefined ? { label: overrides.label } : {}),
+      ...(overrides.description !== undefined ? { description: overrides.description } : {}),
+      ...(overrides.hidden ? { hidden: true } : {}),
+      ...(overrides.shownModels ? { shownModels: [...overrides.shownModels] } : {}),
+      ...(overrides.instanceSettings ? { instanceSettings: overrides.instanceSettings } : {}),
+      ...(overrides.signInCommand ? { signInCommand: overrides.signInCommand } : {}),
     });
-    this.shownModelRecords.set(record, published);
-    return published;
   }
 
   private async warmUp(

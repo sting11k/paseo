@@ -593,6 +593,7 @@ export const ProviderSnapshotEntrySchema = z.object({
   provider: AgentProviderSchema,
   status: ProviderStatusSchema,
   enabled: z.boolean().optional().default(true),
+  hidden: z.boolean().optional(),
   source: z.enum(["builtin", "custom"]).optional(),
   extends: z.string().optional(),
   error: z.string().optional(),

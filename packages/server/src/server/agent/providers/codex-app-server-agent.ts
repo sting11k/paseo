@@ -1251,20 +1251,80 @@ function filterCodexThreadsByCwd(
   );
 }
 
-export function toAgentUsage(tokenUsage: unknown): AgentUsage | undefined {
+export interface CodexTokenTotals {
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+}
+
+function readFiniteTokenCount(
+  record: Record<string, unknown> | undefined,
+  ...keys: string[]
+): number | undefined {
+  if (!record) return undefined;
+  for (const key of keys) {
+    const value = record[key];
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+export function extractCodexTokenTotals(tokenUsage: unknown): CodexTokenTotals | undefined {
+  const usage = toObjectRecord(tokenUsage);
+  const total = toObjectRecord(usage?.total);
+  if (!total) return undefined;
+  const inputTokens = readFiniteTokenCount(total, "inputTokens", "input_tokens");
+  const outputTokens = readFiniteTokenCount(total, "outputTokens", "output_tokens");
+  if (inputTokens === undefined || outputTokens === undefined) return undefined;
+  const cachedInputTokens =
+    readFiniteTokenCount(total, "cachedInputTokens", "cached_input_tokens") ?? 0;
+  return { inputTokens, cachedInputTokens, outputTokens };
+}
+
+export function toAgentUsage(
+  tokenUsage: unknown,
+  previousTotal?: CodexTokenTotals | null,
+): AgentUsage | undefined {
   const usage = toObjectRecord(tokenUsage);
   if (!usage) return undefined;
   const last = toObjectRecord(usage.last);
+  const total = extractCodexTokenTotals(usage);
   const contextWindowMaxTokens = firstPositiveFiniteNumber(
     usage.model_context_window,
     usage.modelContextWindow,
   );
   const contextWindowUsedTokens = firstPositiveFiniteNumber(last?.total_tokens, last?.totalTokens);
+  if (
+    total &&
+    previousTotal &&
+    total.inputTokens >= previousTotal.inputTokens &&
+    total.cachedInputTokens >= previousTotal.cachedInputTokens &&
+    total.outputTokens >= previousTotal.outputTokens
+  ) {
+    const deltaInputTotal = total.inputTokens - previousTotal.inputTokens;
+    const deltaCached = total.cachedInputTokens - previousTotal.cachedInputTokens;
+    const deltaOutput = total.outputTokens - previousTotal.outputTokens;
+    return {
+      inputTokens: Math.max(0, deltaInputTotal - deltaCached),
+      cachedInputTokens: deltaCached,
+      outputTokens: deltaOutput,
+      ...(contextWindowMaxTokens !== undefined ? { contextWindowMaxTokens } : {}),
+      ...(contextWindowUsedTokens !== undefined ? { contextWindowUsedTokens } : {}),
+    };
+  }
+  const rawInputTokens = readFiniteTokenCount(last, "inputTokens", "input_tokens");
+  const cachedInputTokens = readFiniteTokenCount(last, "cachedInputTokens", "cached_input_tokens");
+  const outputTokens = readFiniteTokenCount(last, "outputTokens", "output_tokens");
+  const inputTokens =
+    rawInputTokens !== undefined
+      ? Math.max(0, rawInputTokens - (cachedInputTokens ?? 0))
+      : undefined;
   return {
-    inputTokens: typeof last?.inputTokens === "number" ? last.inputTokens : undefined,
-    cachedInputTokens:
-      typeof last?.cachedInputTokens === "number" ? last.cachedInputTokens : undefined,
-    outputTokens: typeof last?.outputTokens === "number" ? last.outputTokens : undefined,
+    inputTokens,
+    cachedInputTokens,
+    outputTokens,
     ...(contextWindowMaxTokens !== undefined ? { contextWindowMaxTokens } : {}),
     ...(contextWindowUsedTokens !== undefined ? { contextWindowUsedTokens } : {}),
   };
@@ -4174,6 +4234,8 @@ export class CodexAppServerAgentSession implements AgentSession {
   private warnedInvalidNotificationPayloads = new Set<string>();
   private warnedIncompleteEditToolCallIds = new Set<string>();
   private latestUsage: AgentUsage | undefined;
+  private latestTokenTotals: CodexTokenTotals | null = null;
+  private turnBaselineTokenTotals: CodexTokenTotals | null = null;
   private latestPlanResult: { callId: string; text: string; turnId: string | null } | null = null;
   private readonly userMessageTurnIndexes = new Map<string, number>();
   private readonly userMessageTurnIds: string[] = [];
@@ -4279,6 +4341,10 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.historyIndexed = false;
       // Resuming can start a goal before the caller receives the session.
       if (this.initialResumePurpose === "interactive") this.startupEvents = [];
+    } else {
+      // Fresh thread starts from zero cumulative tokens so Turn 1 uses whole-turn delta
+      // across multiple LLM calls rather than falling back to the final single request.
+      this.latestTokenTotals = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0 };
     }
   }
 
@@ -6103,6 +6169,7 @@ export class CodexAppServerAgentSession implements AgentSession {
             this.supportsInstructionSnapshots,
           );
           this.currentThreadId = threadId;
+          this.latestTokenTotals = null;
           this.runningShellTurnIds.clear();
           // Codex writes a forked thread's rollout when it forks it, even before any turn.
           this.savedThreadId = threadId;
@@ -7751,6 +7818,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (this.resolveForegroundSettlement !== null) {
       this.getTurnTerminalRecord(parsed.turnId).interruptAccepted = true;
     }
+    this.turnBaselineTokenTotals = this.latestTokenTotals;
     this.resetTurnTrackingState();
     this.emitEvent({ type: "turn_started", provider: CODEX_PROVIDER });
   }
@@ -8026,7 +8094,11 @@ export class CodexAppServerAgentSession implements AgentSession {
   private handleTokenUsageUpdatedNotification(
     parsed: Extract<ParsedCodexNotification, { kind: "token_usage_updated" }>,
   ): void {
-    this.latestUsage = toAgentUsage(parsed.tokenUsage);
+    const currentTotals = extractCodexTokenTotals(parsed.tokenUsage);
+    this.latestUsage = toAgentUsage(parsed.tokenUsage, this.turnBaselineTokenTotals);
+    if (currentTotals) {
+      this.latestTokenTotals = currentTotals;
+    }
     if (this.latestUsage) {
       this.notifySubscribers({
         type: "usage_updated",

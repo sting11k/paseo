@@ -2738,9 +2738,14 @@ class ClaudeContextUsageState {
       if (!message.usage) {
         return undefined;
       }
+      const cacheCreationInputTokens = readUsageCount(message.usage, "cache_creation_input_tokens");
       const usage: AgentUsage = {
         inputTokens: message.usage.input_tokens,
         cachedInputTokens: message.usage.cache_read_input_tokens,
+        cacheCreationInputTokens:
+          typeof cacheCreationInputTokens === "number" && cacheCreationInputTokens > 0
+            ? cacheCreationInputTokens
+            : undefined,
         outputTokens: message.usage.output_tokens,
         totalCostUsd: message.total_cost_usd,
       };

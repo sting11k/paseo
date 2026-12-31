@@ -797,20 +797,23 @@ function assignFiniteNumber(
   return raw === undefined || raw === null;
 }
 
+const USAGE_NUMERIC_FIELDS: Record<UsageNumericField, true> = {
+  inputTokens: true,
+  cachedInputTokens: true,
+  cacheCreationInputTokens: true,
+  outputTokens: true,
+  totalCostUsd: true,
+  contextWindowMaxTokens: true,
+  contextWindowUsedTokens: true,
+};
+
 function sanitizeUsage(value: unknown): AgentUsage | undefined {
   const sanitized = sanitizeOptionalJson(value);
   if (!sanitized || !isJsonObject(sanitized)) {
     return undefined;
   }
   const result: AgentUsage = {};
-  const fields: UsageNumericField[] = [
-    "inputTokens",
-    "cachedInputTokens",
-    "outputTokens",
-    "totalCostUsd",
-    "contextWindowMaxTokens",
-    "contextWindowUsedTokens",
-  ];
+  const fields = Object.keys(USAGE_NUMERIC_FIELDS) as UsageNumericField[];
   for (const field of fields) {
     if (!assignFiniteNumber(sanitized, result, field)) {
       return undefined;

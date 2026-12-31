@@ -1,3 +1,4 @@
+import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { open, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -203,6 +204,60 @@ export class JsonlFileReader {
       this.pending = Buffer.alloc(0);
     } catch {
       // Missing transcript leaves offset at 0.
+    }
+  }
+
+  readNewLinesSync(): string[] {
+    let fd: number;
+    try {
+      fd = openSync(this.filePath, "r");
+    } catch {
+      return [];
+    }
+    const lines: string[] = [];
+    try {
+      const info = fstatSync(fd);
+      if (info.size < this.offset) {
+        this.offset = 0;
+        this.pending = Buffer.alloc(0);
+      }
+      const limit = info.size;
+      if (limit <= this.offset) return lines;
+
+      while (this.offset < limit) {
+        const chunkSize = Math.min(READ_CHUNK_BYTES, limit - this.offset);
+        const buffer = Buffer.allocUnsafe(chunkSize);
+        const bytesRead = readSync(fd, buffer, 0, chunkSize, this.offset);
+        if (bytesRead <= 0) break;
+        this.offset += bytesRead;
+
+        const combined =
+          this.pending.length > 0
+            ? Buffer.concat([this.pending, buffer.subarray(0, bytesRead)])
+            : buffer.subarray(0, bytesRead);
+        const lastNewline = combined.lastIndexOf(0x0a);
+        if (lastNewline < 0) {
+          this.pending = combined.length > MAX_LINE_BYTES ? Buffer.alloc(0) : Buffer.from(combined);
+          continue;
+        }
+        this.pending = Buffer.from(combined.subarray(lastNewline + 1));
+        if (this.pending.length > MAX_LINE_BYTES) {
+          this.pending = Buffer.alloc(0);
+        }
+        for (const line of combined.subarray(0, lastNewline).toString("utf8").split("\n")) {
+          const trimmed = line.endsWith("\r") ? line.slice(0, -1) : line;
+          if (trimmed.length > 0) lines.push(trimmed);
+        }
+      }
+      return lines;
+    } catch {
+      return lines;
+    } finally {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close failure on read-only handle.
+      }
     }
   }
 

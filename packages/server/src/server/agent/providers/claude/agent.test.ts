@@ -4638,6 +4638,7 @@ describe("ClaudeAgentSession context window usage", () => {
       expect(result.usage).toEqual({
         inputTokens: 9_000,
         cachedInputTokens: 700,
+        cacheCreationInputTokens: 300,
         outputTokens: 400,
         totalCostUsd: 0.25,
         contextWindowMaxTokens: 200_000,
@@ -4794,6 +4795,7 @@ describe("ClaudeAgentSession context window usage", () => {
       expect(result.usage).toEqual({
         inputTokens: 4,
         cachedInputTokens: 16_999,
+        cacheCreationInputTokens: 17_252,
         outputTokens: 171,
         totalCostUsd: 0.25,
         contextWindowMaxTokens: 200_000,
@@ -4839,6 +4841,7 @@ describe("ClaudeAgentSession context window usage", () => {
       expect(result.usage).toEqual({
         inputTokens: 5_000,
         cachedInputTokens: 600,
+        cacheCreationInputTokens: 500,
         outputTokens: 700,
         totalCostUsd: 0.25,
         contextWindowMaxTokens: 200_000,

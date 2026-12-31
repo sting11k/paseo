@@ -241,8 +241,10 @@ export interface AgentRunOptions {
 }
 
 export interface AgentUsage {
+  /** Uncached input tokens for this turn (excludes cachedInputTokens and cacheCreationInputTokens). */
   inputTokens?: number;
   cachedInputTokens?: number;
+  cacheCreationInputTokens?: number;
   outputTokens?: number;
   totalCostUsd?: number;
   contextWindowMaxTokens?: number;

@@ -281,10 +281,24 @@ describe("toAgentPayload", () => {
     expect(usageScopeKey(null)).toBeUndefined();
   });
 
-  it("omits usage when any numeric usage field is NaN", () => {
+  it("omits usage when any numeric usage field is NaN and preserves valid fields including cacheCreationInputTokens", () => {
+    const validUsage = {
+      inputTokens: 10,
+      cachedInputTokens: 5,
+      cacheCreationInputTokens: 42,
+      outputTokens: 20,
+      totalCostUsd: 0.5,
+      contextWindowMaxTokens: 200_000,
+      contextWindowUsedTokens: 100_000,
+    };
+    expect(toAgentPayload(createManagedAgent({ lastUsage: validUsage })).lastUsage).toEqual(
+      validUsage,
+    );
+
     const fields = [
       "inputTokens",
       "cachedInputTokens",
+      "cacheCreationInputTokens",
       "outputTokens",
       "totalCostUsd",
       "contextWindowMaxTokens",
@@ -294,12 +308,7 @@ describe("toAgentPayload", () => {
     for (const field of fields) {
       const agent = createManagedAgent({
         lastUsage: {
-          inputTokens: 10,
-          cachedInputTokens: 5,
-          outputTokens: 20,
-          totalCostUsd: 0.5,
-          contextWindowMaxTokens: 200_000,
-          contextWindowUsedTokens: 100_000,
+          ...validUsage,
           [field]: Number.NaN,
         },
       });

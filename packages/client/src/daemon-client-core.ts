@@ -903,6 +903,8 @@ export interface AgentProviderSwitchTarget {
 }
 
 export interface SendMessageOptions {
+  /** False refuses archived recipients at host admission. */
+  unarchive?: boolean;
   sourceAgentId?: string;
   sourceAgentServerId?: string;
   sessionMode?: string;
@@ -5569,11 +5571,31 @@ export class DaemonClientCore {
   // Agent Interaction
   // ============================================================================
 
+  private assertArchivePreservingSendSupport(options: SendMessageOptions): void {
+    if (
+      options.unarchive === false &&
+      this.lastServerInfoMessage?.features?.archivePreservingSend !== true
+    ) {
+      throw Object.assign(new Error("Update the Paseo host for archive-preserving sends."), {
+        code: "ARCHIVE_PRESERVING_SEND_UNSUPPORTED",
+      });
+    }
+  }
+
+  async sendIfNotArchived(
+    agentId: string,
+    text: string,
+    options: SendMessageOptions = {},
+  ): Promise<void> {
+    await this.sendAgentMessage(agentId, text, { ...options, unarchive: false });
+  }
+
   async sendAgentMessage(
     agentId: string,
     text: string,
     options: SendMessageOptions = {},
   ): Promise<AgentMessageReceipt> {
+    this.assertArchivePreservingSendSupport(options);
     this.assertAgentSenderSupported(options);
     if (options.providerSwitch && this.hostFeatures()?.imperativeProviderSwitch !== true) {
       return this.sendWithLegacyProviderSwitch(agentId, text, {
@@ -5589,6 +5611,7 @@ export class DaemonClientCore {
       requestId,
       agentId,
       text,
+      unarchive: options.unarchive,
       sourceAgentId: options.sourceAgentId,
       sourceAgentServerId: options.sourceAgentServerId,
       sessionMode: options.sessionMode,
@@ -5614,7 +5637,9 @@ export class DaemonClientCore {
       },
     });
     if (!payload.accepted) {
-      throw new Error(payload.error ?? "sendAgentMessage rejected");
+      throw Object.assign(new Error(payload.error ?? "sendAgentMessage rejected"), {
+        code: payload.errorCode,
+      });
     }
     return {
       ...(payload.disposition ? { disposition: payload.disposition } : {}),

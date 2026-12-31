@@ -948,6 +948,9 @@ export interface PaseoAgentHandle {
    */
   reload(options?: { requestId?: string }): Promise<PaseoAgentRefetchResult | null>;
   send(text: string, options?: PaseoAgentSendOptions): Promise<void>;
+  /** Refuses archived recipients before loading or dispatch; requires host support. */
+  sendIfNotArchived(text: string, options?: PaseoAgentSendOptions): Promise<void>;
+  readonly supportsArchivePreservingSend: boolean;
   /** Stops the running turn. */
   cancel(options?: PaseoRequestOptions): Promise<void>;
   /** Permanently deletes the agent and its history. Use `archive()` to keep them. */
@@ -2024,6 +2027,12 @@ function createAgentHandleFactory(
         const result = await daemonClient.fetchAgent({ agentId: id });
         current = result?.agent ?? null;
         return result;
+      },
+      get supportsArchivePreservingSend() {
+        return daemonClient.getLastServerInfoMessage()?.features?.archivePreservingSend === true;
+      },
+      sendIfNotArchived: async (text, options) => {
+        await daemonClient.sendIfNotArchived(id, text, options);
       },
       send: async (text, options) => {
         await daemonClient.sendAgentMessage(id, text, toSendMessageOptions(options));

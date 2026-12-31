@@ -42,6 +42,7 @@ import {
   hasOpenAgentTab,
   isDelegatedAgent,
   isOpenAgentTabLabel,
+  isPaseoToolsDisabledByLabels,
   PARENT_AGENT_ID_LABEL,
   PARENT_SERVER_ID_LABEL,
 } from "@getpaseo/protocol/agent-labels";
@@ -3102,7 +3103,8 @@ export class AgentManager {
     if (origin.kind === "reopened") this.discardRuntimeState(resolvedAgentId);
     else await this.deleteAgentState(resolvedAgentId);
     const { storedConfig, paseoToolPolicy } = await this.prepareSessionConfig(config, {
-      env: options?.env,
+      env: options.env,
+      labels: options.labels,
     });
     this.requireEnabledProvider(storedConfig.provider);
     const client = await this.requireAvailableClient({
@@ -3315,10 +3317,12 @@ export class AgentManager {
 
     const launchEnv = record?.launchEnv;
     const workspaceId = resolveResumeWorkspaceId({ options, record });
+    const entity = agentEntityData(record ?? options);
     const { storedConfig, paseoToolPolicy } = await this.prepareSessionConfig(mergedConfig, {
       purpose,
       env: launchEnv,
       resolveDefaultModel: !authoritativeConfig,
+      labels: entity.labels,
     });
     const client = this.requireClient(handle.provider);
     await this.requireProviderAvailableForSession(handle.provider, {
@@ -3337,7 +3341,7 @@ export class AgentManager {
         workspaceId,
         title: record?.title ?? mergedConfig.title ?? null,
         background: options?.background,
-        ...agentEntityData(record ?? options),
+        ...entity,
         approveProjectResources: options?.approveProjectResources === true,
         internal: isInternalResume(storedConfig, record, options),
         caller: options?.caller,
@@ -3411,7 +3415,7 @@ export class AgentManager {
         provider: input.provider,
         cwd: input.cwd,
       },
-      { resolveDefaultModel: false },
+      { resolveDefaultModel: false, labels: input.labels },
     );
     let handedToRegistration = false;
     let unregisteredSession: AgentSession | undefined;
@@ -3836,6 +3840,7 @@ export class AgentManager {
     const previousPaseoToolPolicy = this.paseoToolPolicies.get(agentId);
     const { storedConfig, paseoToolPolicy } = await this.prepareSessionConfig(targetConfig, {
       env: source.launchEnv,
+      labels: source.labels,
     });
 
     let targetSession: AgentSession | undefined;
@@ -4073,6 +4078,7 @@ export class AgentManager {
     } as AgentSessionConfig;
     const { storedConfig, paseoToolPolicy } = await this.prepareSessionConfig(refreshConfig, {
       env: existing.launchEnv,
+      labels: existing.labels,
     });
     const hadPreviousPaseoToolPolicy = this.paseoToolPolicies.has(agentId);
     const previousPaseoToolPolicy = this.paseoToolPolicies.get(agentId);
@@ -5359,6 +5365,9 @@ export class AgentManager {
     const liveAgent = this.agents.get(agentId);
     if (liveAgent) {
       liveAgent.labels = applyRecordPatch(liveAgent.labels, patch);
+      if (isPaseoToolsDisabledByLabels(liveAgent.labels)) {
+        this.paseoToolPolicies.set(agentId, { enabled: false });
+      }
       this.touchUpdatedAt(liveAgent);
       await this.persistAndEmitState(liveAgent);
       const record = this.registry ? await this.registry.get(agentId) : null;
@@ -10300,16 +10309,17 @@ export class AgentManager {
 
   private async prepareSessionConfig(
     config: AgentSessionConfig,
-    options: NormalizeConfigOptions = {},
+    options: NormalizeConfigOptions & { labels?: Record<string, string> } = {},
   ): Promise<PreparedSessionConfig> {
     const storedConfig = await this.normalizeConfig(stripInternalPaseoMcpServer(config), {
       env: options.env,
       purpose: options.purpose,
       resolveDefaultModel: options.resolveDefaultModel,
     });
-    const paseoToolPolicy = this.paseoToolsEnabled
-      ? this.resolvePaseoToolPolicy(storedConfig.provider)
-      : { enabled: false };
+    const paseoToolPolicy =
+      this.paseoToolsEnabled && !isPaseoToolsDisabledByLabels(options.labels)
+        ? this.resolvePaseoToolPolicy(storedConfig.provider)
+        : { enabled: false };
     return { storedConfig, paseoToolPolicy };
   }
 

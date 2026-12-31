@@ -350,6 +350,7 @@ function applyOverrideToDefinition(
     label: override.label ?? definition.label,
     description: override.description ?? definition.description,
     hidden: override.hidden ?? definition.hidden,
+    usageHidden: override.usageHidden ?? definition.usageHidden,
   };
 }
 
@@ -368,6 +369,7 @@ function createDerivedDefinition(
     label: override.label,
     description: override.description ?? baseDefinition.description,
     hidden: override.hidden ?? baseDefinition.hidden,
+    usageHidden: override.usageHidden ?? baseDefinition.usageHidden,
   };
 }
 

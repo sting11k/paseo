@@ -35,6 +35,8 @@ export interface AgentProviderDefinition {
   catalogRefresh?: ProviderCatalogRefreshMode;
   /** Hidden providers are omitted from pickers but remain usable by API and plugin callers. */
   hidden?: boolean;
+  /** Providers omitted from usage discovery and usage card attribution. */
+  usageHidden?: boolean;
   defaultModeId: string | null;
   modes: AgentProviderModeDefinition[];
   voice?: {

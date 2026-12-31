@@ -693,7 +693,7 @@ export class ProviderSnapshotManager {
     environment?: ProviderUsageEnvironment | null;
     hostProvider?: HostUsageProvider | null;
   }> {
-    if (!definition?.enabled) return {};
+    if (!definition?.enabled || definition.hidden || definition.usageHidden) return {};
     const usage = await this.resolveUsageConfiguration(provider, definition).catch(
       (error: unknown) => {
         // An instance that cannot resolve must not be discovered under the ambient environment.

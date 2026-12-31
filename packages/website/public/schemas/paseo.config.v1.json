@@ -633,6 +633,9 @@
               "hidden": {
                 "type": "boolean"
               },
+              "usageHidden": {
+                "type": "boolean"
+              },
               "order": {
                 "type": "number"
               },

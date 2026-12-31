@@ -4480,6 +4480,54 @@ test("listUsageProviders returns enabled env-configured providers with base ID a
     manager.destroy();
   }
 });
+test("listUsageProviders omits hidden and usageHidden providers from environments and hostProviders", async () => {
+  const manager = new ProviderSnapshotManager({
+    logger: createTestLogger(),
+    providerOverrides: {
+      "claude-work": {
+        extends: "claude",
+        label: "Claude VTII",
+        env: { CLAUDE_CONFIG_DIR: "/tmp/claude-vtii" },
+      },
+      "laneworks-claude": {
+        extends: "claude",
+        label: "Laneworks Claude",
+        hidden: true,
+      },
+      "laneworks-claude-vtii": {
+        extends: "claude",
+        label: "Laneworks Claude VTII",
+        hidden: true,
+        env: { CLAUDE_CONFIG_DIR: "/tmp/claude-vtii" },
+      },
+      "laneworks-supervisor-claude": {
+        extends: "claude",
+        label: "[Claude/Laneworks] Supervisor",
+        hidden: false,
+        usageHidden: true,
+      },
+      "laneworks-supervisor-vtii": {
+        extends: "claude",
+        label: "[ClaudeVTII/Laneworks] Supervisor",
+        hidden: false,
+        usageHidden: true,
+        env: { CLAUDE_CONFIG_DIR: "/tmp/claude-vtii" },
+      },
+    },
+  });
+  try {
+    const result = await manager.listUsageProviders();
+    expect(result.environments.map((entry) => entry.id)).toEqual(["claude-work"]);
+    expect(result.hostProviders.map((entry) => entry.id)).not.toContain("laneworks-claude");
+    expect(result.hostProviders.map((entry) => entry.id)).not.toContain(
+      "laneworks-supervisor-claude",
+    );
+    expect(result.hostProviders.map((entry) => entry.id)).toContain("claude");
+  } finally {
+    await manager.shutdown();
+    manager.destroy();
+  }
+});
 test("listUsageProviders resolves registration.command asynchronously for plugin providers without override.command", async () => {
   const probeDir = mkdtempSync(join(tmpdir(), "paseo-usage-no-probe-"));
   const probeMarker = join(probeDir, "probed.marker");

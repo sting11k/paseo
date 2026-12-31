@@ -1800,6 +1800,8 @@ export class Session {
     this.workspaceUpdates = createWorkspaceUpdatesService({
       workspaceRegistry: this.workspaceRegistry,
       workspaceDirectory: this.workspaceDirectory,
+      resolveVisibleAncestorWorkspaces: (workspaceId) =>
+        this.resolveVisibleAncestorWorkspacesForBackgroundWorkspace(workspaceId),
       describeWorkspaces: (workspaceIds) =>
         this.buildWorkspaceDescriptorMap({ workspaceIds, includeGitData: true }),
       directorySync: this.directorySync,
@@ -8008,6 +8010,45 @@ export class Session {
     await closeWorkspaceServiceTunnels(this.tunnelManager, workspaceId);
     this.scriptRuntimeStore?.removeForWorkspace(workspaceId);
     releaseWorkspaceServicePortPlan(workspaceId);
+  }
+
+  private async resolveVisibleAncestorWorkspacesForBackgroundWorkspace(
+    workspaceId: string,
+  ): Promise<string[]> {
+    const workspace = await this.workspaceRegistry.get(workspaceId);
+    if (!workspace?.background) return [];
+    const live = this.agentManager.listAgents();
+    const liveById = new Map(live.map((agent) => [agent.id, agent] as const));
+    let seeds: Array<{ id: string; labels?: Record<string, string> }> = live.filter(
+      (agent) => agent.workspaceId === workspaceId && !agent.background,
+    );
+    if (seeds.length === 0) {
+      seeds = await this.agentStorage.listByWorkspaces([workspaceId], { includeArchived: true });
+    }
+    const visibleAncestors = new Set<string>();
+    const bgCache = new Map<string, boolean>([[workspaceId, true]]);
+    const isBackground = async (id: string): Promise<boolean> => {
+      const cached = bgCache.get(id);
+      if (cached !== undefined) return cached;
+      const isBg = (await this.workspaceRegistry.get(id))?.background === true;
+      bgCache.set(id, isBg);
+      return isBg;
+    };
+    for (const seed of seeds) {
+      const seen = new Set<string>([seed.id]);
+      let parentId = getParentAgentIdFromLabels(seed.labels);
+      while (parentId && !seen.has(parentId)) {
+        seen.add(parentId);
+        const parent = liveById.get(parentId) ?? (await this.agentStorage.get(parentId));
+        if (!parent) break;
+        if (parent.workspaceId && !(await isBackground(parent.workspaceId))) {
+          visibleAncestors.add(parent.workspaceId);
+          break;
+        }
+        parentId = getParentAgentIdFromLabels(parent.labels);
+      }
+    }
+    return Array.from(visibleAncestors);
   }
 
   private async emitWorkspaceUpdateForTerminalContribution(

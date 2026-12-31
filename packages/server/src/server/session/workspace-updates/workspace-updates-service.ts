@@ -100,6 +100,8 @@ export interface WorkspaceUpdatesService {
 export interface WorkspaceUpdatesServiceDeps {
   workspaceRegistry: Pick<WorkspaceRegistry, "get" | "listActive" | "isBroadcastDeferred">;
   workspaceDirectory: Pick<WorkspaceDirectory, "matchesFilter" | "listEmptyProjects">;
+  /** Resolve visible ancestor workspace IDs for a hidden background workspace. */
+  resolveVisibleAncestorWorkspaces?(workspaceId: string): Promise<string[]>;
   describeWorkspaces(
     workspaceIds: Iterable<string>,
   ): Promise<Map<string, WorkspaceDescriptorPayload>>;
@@ -486,6 +488,24 @@ export function createWorkspaceUpdatesService(
       immediateWorkspaceIds.add(workspaceId);
     }
     if (immediateWorkspaceIds.size === 0) return;
+    if (deps.resolveVisibleAncestorWorkspaces) {
+      // Propagate updates from hidden background workspaces (e.g. Laneworks seats) to their visible ancestor workspace.
+      const ancestorLists = await Promise.all(
+        Array.from(immediateWorkspaceIds, (workspaceId) =>
+          deps.resolveVisibleAncestorWorkspaces!(workspaceId),
+        ),
+      );
+      for (const ancestors of ancestorLists) {
+        for (const ancestorId of ancestors) {
+          if (deps.workspaceRegistry.isBroadcastDeferred?.(ancestorId)) continue;
+          if (!options && (heldCounts.get(ancestorId) ?? 0) > 0) {
+            heldPending.add(ancestorId);
+            continue;
+          }
+          immediateWorkspaceIds.add(ancestorId);
+        }
+      }
+    }
     await Promise.all(
       [...subscriptions.values()].map((sub) => enqueue(sub, immediateWorkspaceIds, options)),
     );

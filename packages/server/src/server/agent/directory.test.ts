@@ -832,3 +832,80 @@ test("queryAgentHistory decodes only page winners, and never a subagent or looka
   expect(decoded).toEqual(["root-a", "root-b"]);
   database.close();
 });
+
+test("list with includeBackground + includeAncestors includes multi-hop background-workspace descendants only", async () => {
+  const dirHome = await mkdtemp(join(tmpdir(), "agent-dir-bg-desc-"));
+  try {
+    const dirStorage = new AgentStorage(join(dirHome, "agents"), createTestLogger());
+    const workspaces = [
+      workspace("wks_sup", false),
+      workspace("wks_bg_lead", true),
+      workspace("wks_bg_peer", true),
+      workspace("wks_other_visible", false),
+    ];
+    const live = [
+      {
+        id: "ag-sup",
+        provider: "codex",
+        cwd: "/repo",
+        workspaceId: "wks_sup",
+        lifecycle: "idle",
+        labels: {},
+      },
+      {
+        id: "ag-lead",
+        provider: "codex",
+        cwd: "/repo/.lw/lead",
+        workspaceId: "wks_bg_lead",
+        lifecycle: "idle",
+        labels: { "paseo.parent-agent-id": "ag-sup" },
+      },
+      {
+        id: "ag-peer",
+        provider: "codex",
+        cwd: "/repo/.lw/peer",
+        workspaceId: "wks_bg_peer",
+        lifecycle: "running",
+        labels: { "paseo.parent-agent-id": "ag-lead" },
+      },
+      {
+        id: "ag-other",
+        provider: "codex",
+        cwd: "/repo/other",
+        workspaceId: "wks_other_visible",
+        lifecycle: "running",
+        labels: { "paseo.parent-agent-id": "ag-sup" },
+      },
+    ];
+    const dir = new AgentDirectory({
+      storage: dirStorage,
+      manager: { listAgents: () => live as never, listBusyAgentIds: () => [] },
+      workspaces: workspacesStub(workspaces),
+      projectLive: (agent) =>
+        ({
+          id: agent.id,
+          provider: agent.provider,
+          cwd: agent.cwd,
+          workspaceId: agent.workspaceId,
+          status: agent.lifecycle,
+          labels: agent.labels,
+          createdAt: NOW,
+          updatedAt: NOW,
+        }) as never,
+      projectStored: () => {
+        throw new Error("unexpected stored");
+      },
+      isProviderVisible: () => true,
+      registeredProviders: () => ["codex"],
+    });
+
+    const result = await dir.list({
+      workspaceIds: ["wks_sup"],
+      includeBackground: true,
+      includeAncestors: true,
+    });
+    expect(result.map((a) => a.id).sort()).toEqual(["ag-lead", "ag-peer", "ag-sup"]);
+  } finally {
+    await rm(dirHome, { recursive: true, force: true });
+  }
+});
